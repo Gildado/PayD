@@ -76,6 +76,47 @@ State is maintained in Soroban `Instance` and `Persistent` storage.
 
 ---
 
+## Invariants & Threat Model
+
+### Roles
+
+| Role | Authorized Functions | Capabilities & Scope |
+|---|---|---|
+| **Admin** (`DataKey::Admin`) | `set_admin`, `propose_admin_transfer`, `cancel_admin_transfer`, `update_recipients`, `set_paused`, `configure_circuit_breaker`, `force_circuit_state`, `record_circuit_failure`, `set_max_distribution_amount`, `add_supported_asset`, `remove_supported_asset`, `bump_ttl`, `mark_upgrade`, `migrate` | Full configuration and lifecycle control over recipients, pause/circuit-breaker state, asset allowlist, max distribution ceiling, TTL extensions, and upgrades. |
+| **Proposed Admin** (`DataKey::PendingAdmin`) | `accept_admin_transfer` | Can accept a pending two-step admin transfer before `expires_after_ledger` (`ADMIN_TRANSFER_EXPIRY_LEDGERS = 17,280` ledgers). |
+| **Sender** (`from: Address`) | `distribute` | Authorizes token transfers from their own balance (`from.require_auth()`) according to the active recipient split. |
+| **Public (Unauthenticated)** | `init` (once), `name`, `version`, `author`, `deployed_version`, `upgrade_history`, `get_admin`, `get_pending_admin`, `get_pending_admin_transfer`, `get_recipients`, `preview_distribution`, `is_paused`, `get_circuit_config`, `get_circuit_state`, `get_circuit_metrics`, `get_distribution_count`, `get_max_distribution_amount`, `get_supported_assets`, `is_asset_supported`, `get_last_distribute_ledger`, `get_total_distributed` | Read-only inspection of contract state and distribution previews; `init` is callable once prior to initialization. |
+
+### Invariants
+
+| # | Invariant | Enforced By (Tests) |
+|---|---|---|
+| 1 | **Single initialization:** `init` succeeds at most once; subsequent calls fail with `AlreadyInitialized`, and admin-gated calls before initialization fail with `NotInitialized`. | [`test_initialization`](src/test.rs#L32), [`test_double_init`](src/test.rs#L108), [`test_set_admin_before_init_returns_not_initialized`](src/test.rs#L1097), [`test_get_admin_before_init_returns_not_initialized`](src/test.rs#L1112) |
+| 2 | **Share validity:** Recipient list is non-empty, contains no duplicate addresses, has strictly positive basis points per recipient, does not overflow `u32`, and sums to exactly `TOTAL_BASIS_POINTS` (`10,000`). Invalid updates do not partially apply. | [`test_init_invalid_shares_sum`](src/test.rs#L60), [`test_init_duplicate_recipient`](src/test.rs#L81), [`test_update_recipients_rejects_zero_share`](src/test.rs#L294), [`test_update_recipients_invalid_set_does_not_partially_apply`](src/test.rs#L612), [`test_validate_shares_overflow_returns_share_overflow`](src/test.rs#L1126), [`test_update_recipients_rejects_duplicate`](src/test.rs#L2126) |
+| 3 | **Conservation of funds & dust-siphoning prevention:** Every recipient receives `floor(amount * basis_points / 10_000)`. Total transferred never exceeds `amount`, and any rounding dust stays in `from` rather than leaking to the final recipient. | [`test_distribution`](src/test.rs#L136), [`test_distribution_rounding_never_over_distributes`](src/test.rs#L183), [`test_exploit_audit_final_recipient_dust_siphoning_prevented`](src/test.rs#L2161), [`test_exploit_audit_micro_streaming_dust_siphoning_at_scale`](src/test.rs#L2208), [`test_exploit_audit_multi_recipient_remainder_capture_prevented`](src/test.rs#L2262), [`test_exploit_audit_sub_basis_point_amounts_never_leak_to_last_recipient`](src/test.rs#L2312) |
+| 4 | **Amount bounds & overflow safety:** Negative amounts fail with `InvalidAmount`, zero-amount distributions are no-ops, amounts exceeding `MaxDistributionAmount` fail with `AmountTooLarge`, and `i128` multiplication/accumulation overflows fail with `ArithmeticOverflow`. | [`test_distribute_noop_on_zero_amount`](src/test.rs#L1061), [`test_preview_distribution_negative_amount_returns_invalid_amount`](src/test.rs#L1165), [`test_distribute_negative_amount_returns_invalid_amount`](src/test.rs#L1194), [`test_set_max_distribution_amount_enforced`](src/test.rs#L1295), [`test_basis_point_multiplication_overflow_is_rejected`](src/test.rs#L1327) |
+| 5 | **One distribution per ledger (replay protection):** Calling `distribute` twice in the same ledger sequence fails with `LedgerReplayDetected`. | [`test_distribute_replay_same_ledger`](src/test.rs#L476), [`test_distribute_allowed_different_ledgers`](src/test.rs#L529) |
+| 6 | **Pause enforcement:** When `Paused` is `true`, `distribute` fails with `ContractPaused` and resumes normally after unpausing. | [`test_distribute_blocked_when_paused`](src/test.rs#L890), [`test_distribute_succeeds_after_unpause`](src/test.rs#L920) |
+| 7 | **Asset allowlist enforcement:** When `SupportedAssets` is non-empty, distributing an unlisted token fails with `UnsupportedAsset`; cumulative totals are tracked independently per token. | [`test_multi_asset_distribution_tracks_each_token`](src/test.rs#L396), [`test_unsupported_asset_is_rejected_when_allowlist_configured`](src/test.rs#L438) |
+| 8 | **Two-step admin transfer expiry:** A proposed admin can only accept before `expires_after_ledger`; expired proposals fail with `AdminTransferExpired`, and re-proposing resets the expiry window. | [`test_revenue_split_admin_transfer_flow`](src/test.rs#L2344), [`test_revenue_split_cancel_admin_transfer`](src/test.rs#L2372), [`test_revenue_split_accept_expired_admin_transfer_fails`](src/test.rs#L2396), [`test_revenue_split_repropose_resets_expiry`](src/test.rs#L2427), [`test_revenue_split_accept_at_expiry_boundary_passes`](src/test.rs#L2458), [`test_revenue_split_accept_one_after_expiry_boundary_fails`](src/test.rs#L2484) |
+| 9 | **Monotonic schema migration:** `migrate` only advances `StateVersion` up to the compiled version and rejects downgrades or versions exceeding the compiled version. | [`test_state_survives_upgrade_simulation`](src/test_upgrade.rs#L55), [`test_migrate_advances_then_rejects_downgrade`](src/test_upgrade.rs#L76), [`test_migrate_exceeds_compiled_version_panics`](src/test_upgrade.rs#L86) |
+| 10 | **Circuit breaker state machine:** Open circuits block `distribute` with `CircuitOpen`, cooldown transitions to `HalfOpen` allow a single probe per ledger (`CircuitHalfOpenProbeInFlight`), and a successful probe closes the circuit. | *Untested* |
+
+### Trust Assumptions
+
+- **Trusted Admin:** The admin is trusted not to redirect splits to malicious recipients, pause distributions indefinitely, or set `MaxDistributionAmount` to block legitimate payouts. In production, the admin should be a multisig or governance contract.
+- **Standard SEP-41 Token Behavior:** Distributed tokens are assumed to implement standard Soroban token `transfer` semantics without malicious reentrancy or unexpected fee-on-transfer deductions.
+- **Deployment Atomicity:** `init` is unauthenticated and must be invoked in the same deployment transaction (or immediately after deploy) to prevent front-running the initial `Admin` assignment.
+
+### Known Limitations
+
+- **Single-step `set_admin` remains available:** Alongside the safer two-step `propose_admin_transfer` / `accept_admin_transfer` flow, `set_admin` transfers admin rights immediately without confirmation from the new admin.
+- **Global per-ledger replay guard:** `LastDistributeLedger` is global across all senders and tokens, so only one `distribute` call can succeed per ledger sequence.
+- **Open asset policy by default:** Until at least one asset is added via `add_supported_asset`, any token address is accepted by `distribute`.
+- **Recipient count gas scaling:** `distribute` iterates over all configured recipients in a single transaction; very large recipient lists may approach Soroban transaction resource limits.
+
+---
+
 ## Usage Examples
 
 ### Initializing Revenue Split (`Soroban CLI`)
