@@ -1,3 +1,4 @@
+//! Linear token vesting with cliff, beneficiary transfers, and clawback controls.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 use soroban_sdk::{
@@ -792,6 +793,7 @@ impl VestingContract {
     // â”€â”€ Read-only accessors â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Returns the amount that has vested at the current ledger timestamp.
+    #[allow(clippy::expect_used)]
     pub fn get_vested_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -802,6 +804,7 @@ impl VestingContract {
     }
 
     /// Returns the amount that is vested and not yet claimed.
+    #[allow(clippy::expect_used)]
     pub fn get_claimable_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -813,6 +816,7 @@ impl VestingContract {
     }
 
     /// Returns the current escrow configuration.
+    #[allow(clippy::expect_used)]
     pub fn get_config(e: Env) -> VestingConfig {
         let config: VestingConfig = e
             .storage()
@@ -826,6 +830,7 @@ impl VestingContract {
     ///
     /// This includes vested-but-unclaimed tokens and, while the grant is active,
     /// future unvested tokens. It never returns a negative value.
+    #[allow(clippy::expect_used)]
     pub fn get_locked_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -836,6 +841,7 @@ impl VestingContract {
     }
 
     /// Returns the vested amount at an arbitrary timestamp without changing state.
+    #[allow(clippy::expect_used)]
     pub fn preview_vested_amount(e: Env, timestamp: u64) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -846,6 +852,7 @@ impl VestingContract {
     }
 
     /// Returns current vesting progress in basis points where 10_000 is 100%.
+    #[allow(clippy::expect_used)]
     pub fn get_vesting_progress_bps(e: Env) -> u32 {
         let config: VestingConfig = e
             .storage()
@@ -857,6 +864,7 @@ impl VestingContract {
     }
 
     /// Returns a compact read-only snapshot of the current escrow state.
+    #[allow(clippy::expect_used)]
     pub fn get_vesting_snapshot(e: Env) -> VestingSnapshot {
         let config: VestingConfig = e
             .storage()
