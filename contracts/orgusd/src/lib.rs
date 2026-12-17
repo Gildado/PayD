@@ -1302,7 +1302,7 @@ impl OrgUsdContract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::{Env, testutils::Address as _};
+    use soroban_sdk::{Env, testutils::{Address as _, Ledger as _}};
 
     fn setup() -> (Env, Address, OrgUsdContractClient<'static>) {
         let env = Env::default();
@@ -1950,3 +1950,7 @@ mod external_tests;
 #[cfg(test)]
 #[path = "test_upgrade.rs"]
 mod test_upgrade;
+
+#[cfg(test)]
+#[path = "test_invariants.rs"]
+mod test_invariants;
