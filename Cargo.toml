@@ -20,6 +20,17 @@ repository = "https://github.com/theahaco/scaffold-stellar"
 version = "0.0.1"
 description = "PayD — Decentralized payroll and payment platform on Stellar/Soroban"
 
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[workspace.lints.rustdoc]
+missing_crate_level_docs = "deny"
+
+[workspace.lints.clippy]
+expect_used = "deny"
+panic = "deny"
+unwrap_used = "deny"
+
 [workspace.dependencies.soroban-sdk]
 version = "23.5.3"
 

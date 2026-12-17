@@ -1,3 +1,4 @@
+//! Multisignature contract account with configurable signer thresholds.
 #![no_std]
 
 use soroban_sdk::{

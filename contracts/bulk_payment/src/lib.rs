@@ -1,3 +1,4 @@
+//! Batched token payments with per-account limits, scheduling, and status tracking.
 #![no_std]
 #![allow(deprecated)]
 

@@ -1,3 +1,4 @@
+//! Revenue distribution by basis points with circuit-breaker and upgrade controls.
 #![no_std]
 
 use soroban_sdk::{
@@ -403,6 +404,7 @@ impl RevenueSplitContract {
         Ok(())
     }
 
+    #[allow(clippy::panic)]
     pub fn propose_admin_transfer(
         env: Env,
         proposed_admin: Address,
@@ -897,6 +899,7 @@ impl RevenueSplitContract {
             .ok_or(RevenueSplitError::NotInitialized)
     }
 
+    #[allow(clippy::expect_used)]
     fn load_recipients(env: &Env) -> Vec<RecipientShare> {
         let key = DataKey::Recipients;
         let shares: Vec<RecipientShare> = env

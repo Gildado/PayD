@@ -1,3 +1,4 @@
+//! Path-based asset payments with slippage protection and persistent payment records.
 #![no_std]
 
 use soroban_sdk::{
@@ -173,6 +174,7 @@ impl AssetPathPaymentContract {
     }
 
     /// Initialize the contract with an admin address
+    #[allow(clippy::panic)]
     pub fn init(env: Env, admin: Address) {
         if env.storage().persistent().has(&DataKey::Admin) {
             panic!("Already initialized");
@@ -210,6 +212,7 @@ impl AssetPathPaymentContract {
             .unwrap_or_else(|| Vec::new(&env))
     }
 
+    #[allow(clippy::expect_used)]
     pub fn mark_upgrade(env: Env, new_version: String) -> Result<(), PathPaymentError> {
         Self::require_admin(&env);
         let admin: Address = env
@@ -258,6 +261,7 @@ impl AssetPathPaymentContract {
     /// `complete_path_payment`, `fail_path_payment`, `withdraw`) are
     /// rejected with `ContractPaused`. Administrative and read-only
     /// functions remain available.
+    #[allow(clippy::expect_used)]
     pub fn set_paused(env: Env, paused: bool) -> Result<(), PathPaymentError> {
         Self::require_admin(&env);
         let key = DataKey::Paused;
@@ -331,8 +335,14 @@ impl AssetPathPaymentContract {
         // Reject duplicate intermediate assets — a repeated address does not
         // represent a real conversion hop and would produce a misleading route.
         for i in 0..path.len() {
+            let Some(current_asset) = path.get(i) else {
+                return Err(PathPaymentError::InvalidPath);
+            };
             for j in (i + 1)..path.len() {
-                if path.get(i).unwrap() == path.get(j).unwrap() {
+                let Some(next_asset) = path.get(j) else {
+                    return Err(PathPaymentError::InvalidPath);
+                };
+                if current_asset == next_asset {
                     return Err(PathPaymentError::InvalidPath);
                 }
             }
@@ -578,6 +588,7 @@ impl AssetPathPaymentContract {
     /// or the contract has insufficient balance. Because a Soroban panic reverts
     /// all state changes, the contract's escrow balances remain consistent even
     /// when a withdrawal attempt fails.
+    #[allow(clippy::expect_used)]
     pub fn withdraw(
         env: Env,
         asset: Address,
@@ -600,6 +611,7 @@ impl AssetPathPaymentContract {
     }
 
     /// Require admin authorization
+    #[allow(clippy::expect_used)]
     fn require_admin(env: &Env) {
         let admin: Address = env
             .storage()

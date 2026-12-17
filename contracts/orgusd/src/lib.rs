@@ -23,6 +23,7 @@
 //! | `DataKey::Authorized(addr)`   | `bool`        | Account is authorized to hold|
 //! | `DataKey::Frozen(addr)`       | `bool`        | Account is frozen            |
 
+//! Organization-backed stable asset with controlled issuance and account freezes.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 
@@ -708,6 +709,7 @@ impl OrgUsdContract {
 
     // ── Two-step admin transfer ────────────────────────────────────────────────
 
+    #[allow(clippy::panic)]
     pub fn propose_admin_transfer(env: Env, new_admin: Address) -> Result<(), OrgUsdError> {
         let current_admin: Address = env
             .storage()
@@ -773,6 +775,7 @@ impl OrgUsdContract {
         Ok(())
     }
 
+    #[allow(clippy::expect_used)]
     pub fn cancel_admin_transfer(env: Env) -> Result<(), OrgUsdError> {
         let current_admin: Address = env
             .storage()
@@ -855,6 +858,7 @@ impl OrgUsdContract {
         }
     }
 
+    #[allow(clippy::expect_used)]
     fn require_admin(env: &Env) -> Result<Address, OrgUsdError> {
         Self::require_initialized(env)?;
         Ok(env

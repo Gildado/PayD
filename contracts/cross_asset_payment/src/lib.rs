@@ -1,9 +1,12 @@
+//! Escrow-based cross-asset payments with admin controls and settlement tracking.
 #![no_std]
 
 use soroban_sdk::{
     Address, Env, String, Symbol, contract, contracterror, contractevent, contractimpl,
     contracttype, symbol_short, token,
 };
+
+const STATE_VERSION: u32 = 1;
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -285,6 +288,7 @@ impl CrossAssetPaymentContract {
     /// The proposed admin must then call `accept_admin_transfer` to complete
     /// the handoff. Only one pending transfer can exist at a time; calling this
     /// again replaces the previous proposal.
+    #[allow(clippy::panic)]
     pub fn propose_admin_transfer(
         env: Env,
         new_admin: Address,
@@ -367,6 +371,7 @@ impl CrossAssetPaymentContract {
     /// Cancels the pending admin transfer proposal. Only the current admin may call this.
     /// Emits `AdminTransferCancelledEvent` including the cancelled proposed admin so
     /// off-chain monitors can see which proposal was withdrawn (#877).
+    #[allow(clippy::expect_used)]
     pub fn cancel_admin_transfer(env: Env) -> Result<(), CrossAssetPaymentError> {
         let current_admin: Address = env
             .storage()
@@ -413,6 +418,7 @@ impl CrossAssetPaymentContract {
     /// `update_status`, `complete_payment`, `fail_payment`) are
     /// rejected with `ContractPaused`. Administrative and read-only
     /// functions remain available.
+    #[allow(clippy::expect_used)]
     pub fn set_paused(env: Env, paused: bool) -> Result<(), CrossAssetPaymentError> {
         Self::require_admin(&env);
         let key = DataKey::Paused;
@@ -805,6 +811,7 @@ impl CrossAssetPaymentContract {
         Err(CrossAssetPaymentError::InvalidStatusTransition)
     }
 
+    #[allow(clippy::expect_used)]
     fn require_admin(env: &Env) {
         let admin: Address = env
             .storage()
