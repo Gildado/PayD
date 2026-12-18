@@ -177,3 +177,7 @@ soroban contract invoke \
 
 - **`orgusd`**: Common token distributed via revenue splits.
 - **`bulk_payment`**: Can feed payment batches into revenue split contracts.
+
+## Fee-on-Transfer Token Behaviour (Issue #2083)
+
+`distribute` transfers each recipient's share directly from `from` to `payment.destination` without escrowing funds in the contract. With fee-on-transfer tokens, `TotalDistributed` records the gross `payment.amount` sent while each recipient receives `payment.amount` minus the token's transfer fee.

@@ -332,3 +332,7 @@ Indexers and dashboards consume `VersionInitializedEvent` and `ContractUpgradedE
 - **`milestone_escrow`**: Provides milestone-based escrow as an alternative to time-based vesting.
 - **`bulk_payment`**: Can execute initial grant funding in batches.
 - **`shared/metadata.rs`**: Shared versioning and metadata module used across all PayD contracts.
+
+## Fee-on-Transfer Token Behaviour (Issue #2081)
+
+`initialize` records the nominal `amount` passed to `token::Client::transfer` without checking the contract's actual received balance delta. Fee-on-transfer tokens are **not supported**: the contract will hold fewer tokens than `total_amount`, causing final `claim` or `clawback` transfers to fail.

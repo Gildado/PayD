@@ -279,6 +279,11 @@ impl VestingContract {
     /// The `admin` address has governance rights (pause, set_admin, bump_ttl).
     /// The `clawback_admin` has operational rights (clawback, partial_clawback,
     /// extend_vesting, transfer_beneficiary).
+    ///
+    /// ### Token Handling (Issue #2081)
+    /// - Failed `token::Client::transfer` calls abort atomically, leaving state unchanged.
+    /// - `claim` and `clawback` update state and ledger replay guards before transferring.
+    /// - Assumes standard SEP-41 1:1 transfers; fee-on-transfer tokens are not supported.
     pub fn initialize(
         e: Env,
         funder: Address,
