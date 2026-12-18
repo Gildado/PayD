@@ -336,3 +336,12 @@ Indexers and dashboards consume `VersionInitializedEvent` and `ContractUpgradedE
 ## Fee-on-Transfer Token Behaviour (Issue #2081)
 
 `initialize` records the nominal `amount` passed to `token::Client::transfer` without checking the contract's actual received balance delta. Fee-on-transfer tokens are **not supported**: the contract will hold fewer tokens than `total_amount`, causing final `claim` or `clawback` transfers to fail.
+
+### Claim to a chosen destination
+
+`claim_to(destination)` sends the currently claimable amount to the chosen
+account. Only the beneficiary authorizes the call; the destination does not
+authorize it. It shares accounting, pause, timestamp and replay checks with
+`claim()`. Using the escrow contract itself as destination returns
+`InvalidDestination`. The existing claim event records the beneficiary and
+claimed amount; the token transfer records the delivery destination.

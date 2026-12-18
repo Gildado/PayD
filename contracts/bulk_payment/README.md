@@ -323,3 +323,26 @@ Optimization is transparent to clients:
 ## Sponsored-Transaction / Fee-Bump Review (Issue #1614)
 
 Stellar fee-bump (sponsored) transactions wrap the outer transaction envelope at the XDR level (`FeeBumpTransactionEnvelope`); the sponsoring account is set outside the contract call and is invisible to contract logic. `fee_bump_required` here only scales the fee *estimate* returned by `estimate_batch_fee` — it does not construct or validate a sponsored envelope. No Soroban-contract change can add fee-bump support: gasless payroll UX (constructing/submitting fee-bump envelopes on behalf of employees) belongs in the backend/relayer layer, not `contracts/`. No regressions possible since no contract logic changes.
+
+### Batch reconciliation references and approved tokens
+
+Existing batch submission entrypoints retain their original arguments. Use
+`execute_batch_v2_with_reference(..., reference: Option<String>)` or
+`schedule_batch_with_reference(..., reference: Option<String>)` to attach an
+optional reference of at most 128 UTF-8 bytes. Oversized values return
+`ReferenceTooLong` before funds move. Empty strings are permitted; `None`
+means no reference. `get_batch` returns the existing record fields plus
+`reference`. Stored legacy batch records remain readable and return `None`.
+Regenerate clients to access the extended query result.
+
+`ScheduledReferenceEvent` links references to scheduled IDs;
+`BatchReferenceEvent` links them to executed batch IDs. Scheduled execution
+copies the reference to the resulting batch. Original event schemas are preserved.
+
+The token allowlist is disabled by default. The admin can configure entries with
+`set_token_allowed(token, allowed)` and toggle enforcement with
+`set_token_allowlist_enabled(enabled)`. When enabled, unapproved tokens return
+`TokenNotAllowed` on all direct execution and scheduling paths, including
+execution of previously scheduled batches. Cancellation and refunds remain
+available when a token is removed. `is_token_allowed(token)` reports whether
+the current policy permits the token.

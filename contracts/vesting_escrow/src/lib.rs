@@ -56,6 +56,7 @@ pub enum ContractError {
     TimestampRegression = 23,
     /// Pending admin transfer proposal has passed its expiry ledger.
     AdminTransferExpired = 24,
+    InvalidDestination = 25,
 }
 
 // â”€â”€ Events â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -597,6 +598,15 @@ impl VestingContract {
     /// The beneficiary must authorize the call. If no new tokens have vested,
     /// the function is a no-op.
     pub fn claim(e: Env) -> Result<(), ContractError> {
+        Self::claim_internal(e, None)
+    }
+
+    /// The beneficiary authorizes delivery to the chosen destination.
+    pub fn claim_to(e: Env, destination: Address) -> Result<(), ContractError> {
+        Self::claim_internal(e, Some(destination))
+    }
+
+    fn claim_internal(e: Env, destination: Option<Address>) -> Result<(), ContractError> {
         Self::require_not_paused(&e)?;
 
         let mut config: VestingConfig = e
@@ -606,6 +616,10 @@ impl VestingContract {
             .ok_or(ContractError::NotInitialized)?;
 
         config.beneficiary.require_auth();
+        let destination = destination.unwrap_or_else(|| config.beneficiary.clone());
+        if destination == e.current_contract_address() {
+            return Err(ContractError::InvalidDestination);
+        }
 
         Self::require_unique_ledger(&e, &DataKey::LastClaimLedger)?;
         Self::require_monotonic_timestamp(&e)?;
@@ -624,7 +638,7 @@ impl VestingContract {
         let client = token::Client::new(&e, &config.token);
         client.transfer(
             &e.current_contract_address(),
-            &config.beneficiary,
+            &destination,
             &claimable,
         );
 

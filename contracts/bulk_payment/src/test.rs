@@ -5205,3 +5205,112 @@ fn test_bulk_payment_accept_one_after_expiry_boundary_fails() {
     let result = client.try_accept_admin_transfer();
     assert_eq!(result, Err(Ok(ContractError::AdminTransferExpired)));
 }
+
+#[test]
+fn test_allowlist_enforced_on_every_submission_path() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    assert!(client.is_token_allowed(&token));
+    let scheduled = client.schedule_batch(&sender, &token, &payments, &0);
+    client.set_token_allowlist_enabled(&true);
+    assert!(!client.is_token_allowed(&token));
+    assert_eq!(client.try_execute_batch(&sender, &token, &payments, &0),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    assert_eq!(client.try_execute_batch_partial(&sender, &token, &payments, &0),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    for strict in [true, false] {
+        assert_eq!(client.try_execute_batch_v2(&sender, &token, &payments, &0, &strict),
+            Err(Ok(ContractError::TokenNotAllowed)));
+    }
+    assert_eq!(client.try_schedule_batch(&sender, &token, &payments, &0),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    assert_eq!(client.try_execute_scheduled_batch(&scheduled),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    assert_eq!(client.get_batch_count(), 0);
+    client.set_token_allowed(&token, &true);
+    assert!(client.is_token_allowed(&token));
+    client.execute_scheduled_batch(&scheduled);
+    client.execute_batch_v2(&sender, &token, &payments, &0, &true);
+    client.set_token_allowed(&token, &false);
+    assert_eq!(client.try_schedule_batch(&sender, &token, &payments, &0),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    client.set_token_allowlist_enabled(&false);
+    client.schedule_batch(&sender, &token, &payments, &0);
+}
+
+#[test]
+fn test_allowlist_configuration_requires_admin_auth() {
+    let (env, _, token, client) = setup();
+    env.mock_auths(&[]);
+    assert!(client.try_set_token_allowed(&token, &true).is_err());
+    assert!(client.try_set_token_allowlist_enabled(&true).is_err());
+    assert!(client.is_token_allowed(&token));
+}
+
+#[test]
+fn test_batch_references_roundtrip_and_events() {
+    use soroban_sdk::{IntoVal, Map, Val, TryFromVal, testutils::Events};
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    for strict in [true, false] {
+        let reference = String::from_str(&env, if strict { "payroll-strict" } else { "payroll-partial" });
+        let seq = if strict { 0 } else { 1 };
+        let id = client.execute_batch_v2_with_reference(
+            &sender, &token, &payments, &seq, &strict, &Some(reference.clone()));
+        assert_eq!(client.get_batch(&id).reference, Some(reference.clone()));
+        let (_, topics, data) = env.events().all().last().unwrap();
+        let data: Map<Symbol, Val> = Map::try_from_val(&env, &data).unwrap();
+        assert_eq!(topics.get(1), Some(id.into_val(&env)));
+        assert_eq!(data.get(Symbol::new(&env, "reference")), Some(reference.into_val(&env)));
+    }
+    let reference = String::from_str(&env, "scheduled-payroll");
+    let scheduled = client.schedule_batch_with_reference(
+        &sender, &token, &payments, &0, &Some(reference.clone()));
+    let (_, topics, data) = env.events().all().last().unwrap();
+    let data: Map<Symbol, Val> = Map::try_from_val(&env, &data).unwrap();
+    assert_eq!(topics.get(1), Some(scheduled.into_val(&env)));
+    assert_eq!(data.get(Symbol::new(&env, "reference")), Some(reference.clone().into_val(&env)));
+    let id = client.execute_scheduled_batch(&scheduled);
+    assert_eq!(client.get_batch(&id).reference, Some(reference));
+    let id = client.execute_batch_v2_with_reference(&sender, &token, &payments, &2, &true, &None);
+    assert_eq!(client.get_batch(&id).reference, None);
+    let id = client.execute_batch(&sender, &token, &payments, &3);
+    assert_eq!(client.get_batch(&id).reference, None);
+}
+
+#[test]
+fn test_reference_byte_length_boundaries() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    let max = String::from_str(&env, &"x".repeat(MAX_REFERENCE_LENGTH as usize));
+    let too_long = String::from_str(&env, &"x".repeat(MAX_REFERENCE_LENGTH as usize + 1));
+    assert_eq!(client.try_execute_batch_v2_with_reference(
+        &sender, &token, &payments, &0, &true, &Some(too_long.clone())),
+        Err(Ok(ContractError::ReferenceTooLong)));
+    assert_eq!(client.try_schedule_batch_with_reference(
+        &sender, &token, &payments, &0, &Some(too_long)),
+        Err(Ok(ContractError::ReferenceTooLong)));
+    assert_eq!(client.get_batch_count(), 0);
+    let id = client.execute_batch_v2_with_reference(
+        &sender, &token, &payments, &0, &true, &Some(max.clone()));
+    assert_eq!(client.get_batch(&id).reference, Some(max.clone()));
+    let scheduled = client.schedule_batch_with_reference(
+        &sender, &token, &payments, &0, &Some(max.clone()));
+    let id = client.execute_scheduled_batch(&scheduled);
+    assert_eq!(client.get_batch(&id).reference, Some(max));
+}
+
+#[test]
+fn test_reference_empty_and_utf8_values() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    let empty = String::from_str(&env, "");
+    let id = client.execute_batch_v2_with_reference(
+        &sender, &token, &payments, &0, &true, &Some(empty.clone()));
+    assert_eq!(client.get_batch(&id).reference, Some(empty));
+    // Two bytes per character: enforce a byte bound, rather than character count.
+    let utf8 = String::from_str(&env, &"é".repeat(65));
+    assert_eq!(client.try_schedule_batch_with_reference(
+        &sender, &token, &payments, &0, &Some(utf8)),
+        Err(Ok(ContractError::ReferenceTooLong)));
+}
