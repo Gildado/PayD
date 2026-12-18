@@ -59,6 +59,10 @@ The contract manages state in `Persistent` storage with explicit TTL extensions.
 - Persistent administrative keys (`Admin`, `PendingAdmin`, `PaymentCount`, `Paused`) are extended to `PERSISTENT_TTL_EXTEND_TO` (120,000 ledgers).
 - Individual `PaymentRecord` keys are extended to `PAYMENT_TTL_EXTEND_TO` (1,500,000 ledgers ~90 days) on read/write.
 
+### Querying Payments by Sender (Canonical Event Index)
+- On-chain storage keys payments solely by `DataKey::Payment(u64)` to avoid unbounded per-sender list growth, storage bloat, and TTL-extension overhead.
+- `PaymentInitiatedEvent` (emitting `payment_id` and `from`) is the canonical index: off-chain indexers should consume contract events to filter or paginate by sender, then fetch details via `get_payment`.
+
 ---
 
 ## Security Considerations

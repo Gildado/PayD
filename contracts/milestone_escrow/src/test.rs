@@ -366,7 +366,7 @@ fn test_create_escrow_empty_milestones_panics() {
 fn test_create_escrow_too_many_milestones_panics() {
     let (e, sender, beneficiary, verifier, token, _, _, client) = setup();
     let mut milestones: Vec<Milestone> = Vec::new(&e);
-    for _i in 0..51 {
+    for _i in 0..=MAX_MILESTONES {
         milestones.push_back(Milestone {
             description: String::from_str(&e, "M"),
             amount: 10,
