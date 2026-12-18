@@ -468,6 +468,52 @@ fn test_unsupported_asset_is_rejected_when_allowlist_configured() {
     assert_eq!(client.get_total_distributed(&unsupported_token), 0);
 }
 
+#[test]
+fn test_supported_asset_changes_preserve_funded_distributions() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(100);
+
+    let token_admin = Address::generate(&env);
+    let (supported_token, _, _) = create_token_contract(&env, &token_admin);
+    let (funded_token, funded_asset, funded_client) = create_token_contract(&env, &token_admin);
+    let contract_id = env.register(RevenueSplitContract, ());
+    let client = RevenueSplitContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let shares = Vec::from_array(
+        &env,
+        [RecipientShare {
+            destination: recipient.clone(),
+            basis_points: 10_000,
+        }],
+    );
+    client.init(&admin, &shares);
+    client.add_supported_asset(&supported_token);
+    client.add_supported_asset(&supported_token);
+    assert_eq!(client.get_supported_assets().len(), 1);
+
+    let sender = Address::generate(&env);
+    funded_asset.mint(&sender, &100);
+    let rejected = client.try_distribute(&funded_token, &sender, &100);
+    assert_eq!(rejected, Err(Ok(RevenueSplitError::UnsupportedAsset)));
+    assert_eq!(funded_client.balance(&sender), 100);
+
+    client.remove_supported_asset(&supported_token);
+    client.remove_supported_asset(&supported_token);
+    assert!(client.get_supported_assets().is_empty());
+
+    client.add_supported_asset(&funded_token);
+    client.add_supported_asset(&funded_token);
+    assert_eq!(client.get_supported_assets().len(), 1);
+    client.distribute(&funded_token, &sender, &100);
+
+    assert_eq!(funded_client.balance(&sender), 0);
+    assert_eq!(funded_client.balance(&recipient), 100);
+    assert_eq!(client.get_total_distributed(&funded_token), 100);
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ── LEDGER SEQUENCE VERIFICATION ──────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════════════

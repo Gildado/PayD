@@ -1091,6 +1091,20 @@ impl BulkPaymentContract {
     ) -> Result<BatchStatusMap, ContractError> {
         Self::require_admin(&env)?;
 
+        let status_map_key = DataKey::BatchStatusMap(batch_id);
+        if let Some(existing_map) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, BatchStatusMap>(&status_map_key)
+        {
+            env.storage().persistent().extend_ttl(
+                &status_map_key,
+                ARCHIVE_TTL_THRESHOLD,
+                ARCHIVE_TTL_EXTEND_TO,
+            );
+            return Ok(existing_map);
+        }
+
         let batch: BatchRecord = env
             .storage()
             .persistent()
@@ -1134,11 +1148,10 @@ impl BulkPaymentContract {
             status_words: status_words.clone(),
         };
 
-        let key = DataKey::BatchStatusMap(batch_id);
-        env.storage().persistent().set(&key, &map);
+        env.storage().persistent().set(&status_map_key, &map);
         env.storage()
             .persistent()
-            .extend_ttl(&key, ARCHIVE_TTL_THRESHOLD, ARCHIVE_TTL_EXTEND_TO);
+            .extend_ttl(&status_map_key, ARCHIVE_TTL_THRESHOLD, ARCHIVE_TTL_EXTEND_TO);
 
         BatchArchivedEvent {
             batch_id,
