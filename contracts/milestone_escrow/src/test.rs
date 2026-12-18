@@ -1369,3 +1369,36 @@ fn test_tenant_isolation_cross_escrow_cancel_rejected() {
     let result = client.try_cancel_escrow(&escrow_a);
     assert!(result.is_err(), "Cross-tenant escrow cancellation must be rejected");
 }
+
+fn build_uniform_milestones(e: &Env, count: u32, amount: i128) -> Vec<Milestone> {
+    let mut milestones: Vec<Milestone> = Vec::new(e);
+    for _ in 0..count {
+        milestones.push_back(Milestone {
+            description: String::from_str(e, "M"),
+            amount,
+            status: MilestoneStatus::Pending,
+        });
+    }
+    milestones
+}
+
+#[test]
+fn test_create_escrow_below_cap_succeeds() {
+    let (e, sender, beneficiary, verifier, token, _, _, client) = setup();
+    let milestones = build_uniform_milestones(&e, MAX_MILESTONES - 1, 10);
+    let escrow_id = client.create_escrow(&sender, &beneficiary, &verifier, &token, &milestones);
+    assert_eq!(client.get_escrow(&escrow_id).milestones.len(), MAX_MILESTONES - 1);
+}
+
+#[test]
+fn test_create_and_cancel_escrow_at_max_milestones() {
+    let (e, sender, beneficiary, verifier, token, token_client, _, client) = setup();
+    let milestones = build_uniform_milestones(&e, MAX_MILESTONES, 10);
+    let escrow_id = client.create_escrow(&sender, &beneficiary, &verifier, &token, &milestones);
+    assert_eq!(client.get_escrow(&escrow_id).milestones.len(), MAX_MILESTONES);
+
+    client.cancel_escrow(&escrow_id);
+    let record = client.get_escrow(&escrow_id);
+    assert!(!record.is_active);
+    assert_eq!(token_client.balance(&sender), 1_000_000);
+}
