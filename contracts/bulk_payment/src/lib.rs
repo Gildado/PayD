@@ -2681,4 +2681,7 @@ mod test_admin_transfer;
 mod test_token_handling;
 
 #[cfg(test)]
+mod test_cancel_scheduled_batch;
+
+#[cfg(test)]
 mod test_upgrade;

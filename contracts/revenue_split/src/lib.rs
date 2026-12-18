@@ -14,6 +14,8 @@ mod test_admin_transfer;
 #[cfg(test)]
 mod test_fuzz;
 #[cfg(test)]
+mod test_max_distribution_boundaries;
+#[cfg(test)]
 mod test_upgrade;
 
 // ── Errors ────────────────────────────────────────────────────────────────────

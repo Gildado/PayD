@@ -1390,6 +1390,228 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn test_verify_sep1_metadata_missing_code() {
+        let (env, _, client) = setup();
+
+        // Empty code should fail
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, ""),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_wrong_code() {
+        let (env, _, client) = setup();
+
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "WRONGCODE"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_missing_issuer() {
+        let (env, _, client) = setup();
+
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(&env, ""),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_wrong_issuer() {
+        let (env, _, client) = setup();
+
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(&env, "GDIFFERENTISSUER00000000000000000000000000000000000000"),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_missing_home_domain() {
+        let (env, _, client) = setup();
+
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, ""),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_wrong_home_domain() {
+        let (env, _, client) = setup();
+
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "wrong.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_malformed_url() {
+        let (env, _, client) = setup();
+
+        // Malformed URL should fail
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "not a valid url!!!"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_wrong_decimals() {
+        let (env, _, client) = setup();
+
+        // Wrong decimals should fail
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &6,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_wrong_anchor_asset() {
+        let (env, _, client) = setup();
+
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "EUR"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_missing_anchor_asset() {
+        let (env, _, client) = setup();
+
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, ""),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_case_sensitive_code() {
+        let (env, _, client) = setup();
+
+        // Code is case-sensitive, lowercase should fail
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "orgusd"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_case_sensitive_issuer() {
+        let (env, _, client) = setup();
+
+        // Issuer is case-sensitive
+        assert!(!client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(
+                &env,
+                "gbbd47if6lwk7p7mdevscwr7dpuwv3ny3dtqevfl4nat4aqh3zllfla5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
+    #[test]
+    fn test_verify_sep1_metadata_no_state_change_on_failure() {
+        let (env, _, client) = setup();
+
+        // Verify fails
+        let result = client.verify_sep1_metadata(
+            &String::from_str(&env, "WRONG"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        );
+
+        assert!(!result);
+
+        // Verify correct metadata still works
+        assert!(client.verify_sep1_metadata(
+            &String::from_str(&env, "ORGUSD"),
+            &String::from_str(
+                &env,
+                "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            ),
+            &String::from_str(&env, "payd.example.com"),
+            &2,
+            &String::from_str(&env, "USD"),
+        ));
+    }
+
     // ── authorize / revoke ────────────────────────────────────────────────────
 
     #[test]
