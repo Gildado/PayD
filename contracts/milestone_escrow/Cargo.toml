@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Milestone-based escrow contract with verifier approval, partial release, and cancellation support"
 
+[lints]
+workspace = true
+
 [dependencies]
 soroban-sdk = { workspace = true }
 
