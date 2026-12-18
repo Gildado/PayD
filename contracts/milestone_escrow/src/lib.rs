@@ -19,6 +19,8 @@ pub struct PendingAdminTransfer {
     pub expires_after_ledger: u32,
 }
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Maximum number of milestones allowed per escrow to bound batch release and cancellation costs.
+pub const MAX_MILESTONES: u32 = 50;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -377,7 +379,7 @@ impl MilestoneEscrowContract {
 
         sender.require_auth();
 
-        if milestones.is_empty() || milestones.len() > 50 {
+        if milestones.is_empty() || milestones.len() > MAX_MILESTONES {
             return Err(ContractError::InvalidMilestones);
         }
 

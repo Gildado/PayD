@@ -95,6 +95,8 @@ State is persisted using Soroban `Persistent` storage keys.
    - The contract guarantees that the token balance held at the contract address strictly equals the sum of unresolved liabilities across all active escrows:
      $$\text{contract\_token\_balance} = \sum_{i \in \text{active escrows}} (\text{total\_amount}_i - \text{released\_amount}_i)$$
    - At every lifecycle transition (escrow creation, sequential milestone release, batch release, and sender cancellation), funds are strictly conserved. Completed and cancelled escrows have zero unresolved liability. Validated via property/invariant testing in `test_invariant_escrow_balance_equals_unresolved_liabilities`.
+6. **Bounded Milestone Count (`MAX_MILESTONES = 50`)**:
+   - `create_escrow` rejects empty milestone lists or lists exceeding `MAX_MILESTONES` (`50`) with `ContractError::InvalidMilestones`, bounding storage and execution costs for `release_milestones_batch` and `cancel_escrow`.
 
 ---
 
