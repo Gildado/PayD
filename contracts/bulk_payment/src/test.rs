@@ -2332,6 +2332,48 @@ fn test_archive_batch_statuses_compresses_entries() {
 }
 
 #[test]
+fn test_archive_batch_statuses_is_idempotent() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    let batch_id = client.execute_batch(&sender, &token, &payments, &0);
+
+    let first_archive = client.archive_batch_statuses(&batch_id);
+    let second_archive = client.archive_batch_statuses(&batch_id);
+
+    assert_eq!(second_archive, first_archive);
+    assert_eq!(
+        client.get_archived_status(&batch_id, &0),
+        PaymentStatus::Sent
+    );
+}
+
+#[test]
+fn test_archive_batch_statuses_handles_empty_batch_range() {
+    let (env, _, _, client) = setup();
+    let batch_id = 42u64;
+    let contract_id = client.address.clone();
+    env.as_contract(&contract_id, || {
+        env.storage().persistent().set(
+            &DataKey::Batch(batch_id),
+            &BatchRecord {
+                sender: Address::generate(&env),
+                token: Address::generate(&env),
+                total_sent: 0,
+                success_count: 0,
+                fail_count: 0,
+                status: soroban_sdk::symbol_short!("complete"),
+                total_failed_amount: 0,
+                total_refunded: 0,
+            },
+        );
+    });
+
+    let map = client.archive_batch_statuses(&batch_id);
+    assert_eq!(map.payment_count, 0);
+    assert!(map.status_words.is_empty());
+}
+
+#[test]
 fn test_archive_16_payments_fits_in_one_word() {
     let env = Env::default();
     env.mock_all_auths();
@@ -2445,6 +2487,54 @@ fn test_reduce_batch_ttl_succeeds() {
 
     let batch_id = client.execute_batch(&sender, &token, &payments, &0);
     client.reduce_batch_ttl(&batch_id);
+}
+
+#[test]
+fn test_archive_and_reduce_batch_ttl_require_admin_auth() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    let batch_id = client.execute_batch(&sender, &token, &payments, &0);
+
+    env.mock_auths(&[]);
+    assert!(client.try_archive_batch_statuses(&batch_id).is_err());
+    assert!(client.try_reduce_batch_ttl(&batch_id).is_err());
+    assert!(client.try_get_batch_status_map(&batch_id).is_err());
+}
+
+#[test]
+fn test_reduce_batch_ttl_extends_expiring_batch_to_floor() {
+    let (env, _, _, client) = setup();
+    let batch_id = 42u64;
+    let contract_id = client.address.clone();
+    let key = DataKey::Batch(batch_id);
+
+    env.ledger().set_sequence_number(116_000);
+    env.as_contract(&contract_id, || {
+        env.storage().persistent().set(
+            &key,
+            &BatchRecord {
+                sender: Address::generate(&env),
+                token: Address::generate(&env),
+                total_sent: 0,
+                success_count: 0,
+                fail_count: 0,
+                status: soroban_sdk::symbol_short!("complete"),
+                total_failed_amount: 0,
+                total_refunded: 0,
+            },
+        );
+    });
+    let aged_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&key)
+    });
+    assert!(aged_ttl < ARCHIVE_TTL_THRESHOLD);
+
+    client.reduce_batch_ttl(&batch_id);
+
+    let extended_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&key)
+    });
+    assert!(extended_ttl >= ARCHIVE_TTL_EXTEND_TO - 1);
 }
 
 #[test]
