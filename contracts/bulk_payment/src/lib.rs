@@ -64,6 +64,8 @@ pub enum ContractError {
     NoPendingAdminTransfer = 31,
     UpgradeVersionUnchanged = 32,
     AdminTransferExpired = 33,
+    TokenNotAllowed = 34,
+    ReferenceTooLong = 35,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -338,6 +340,43 @@ pub struct BatchRecord {
     pub total_refunded: i128,
 }
 
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchDetails {
+    pub sender: Address,
+    pub token: Address,
+    pub total_sent: i128,
+    pub success_count: u32,
+    pub fail_count: u32,
+    pub status: Symbol,
+    /// Exact sum of positive amounts for failed payments that were actually
+    /// pulled from the sender into the contract.  Payments with amount ≤ 0
+    /// contribute 0 (no funds were ever pulled for them).
+    pub total_failed_amount: i128,
+    /// Cumulative amount refunded to the sender so far.  After batch execution
+    /// this equals `total_failed_amount` (immediate refund).  `refund_failed_payment`
+    /// increments this further for any deferred refunds.
+    pub total_refunded: i128,
+    /// Caller-supplied reconciliation reference; absent for legacy submissions.
+    pub reference: Option<String>,
+}
+
+pub const MAX_REFERENCE_LENGTH: u32 = 128;
+
+#[contractevent]
+pub struct BatchReferenceEvent {
+    #[topic]
+    pub batch_id: u64,
+    pub reference: String,
+}
+
+#[contractevent]
+pub struct ScheduledReferenceEvent {
+    #[topic]
+    pub scheduled_id: u64,
+    pub reference: String,
+}
+
 /// Configurable limit tiers per account.
 /// A cap value of 0 means "no limit" for that tier.
 #[contracttype]
@@ -533,6 +572,10 @@ pub enum DataKey {
     PendingAdmin,
     ContractVersion,
     UpgradeHistory,
+    TokenAllowlistEnabled,
+    AllowedToken(Address),
+    BatchReference(u64),
+    ScheduledReference(u64),
 }
 
 const MAX_BATCH_SIZE: u32 = 100;
@@ -1216,6 +1259,7 @@ impl BulkPaymentContract {
         payments: Vec<PaymentOp>,
         expected_sequence: u64,
     ) -> Result<u64, ContractError> {
+        Self::require_allowed_token(&env, &token)?;
         Self::require_not_paused(&env)?;
         sender.require_auth();
         Self::require_unique_ledger(&env, &sender)?;
@@ -1313,6 +1357,7 @@ impl BulkPaymentContract {
         payments: Vec<PaymentOp>,
         expected_sequence: u64,
     ) -> Result<BatchPartialResult, ContractError> {
+        Self::require_allowed_token(&env, &token)?;
         Self::require_not_paused(&env)?;
         sender.require_auth();
         Self::require_unique_ledger(&env, &sender)?;
@@ -1466,6 +1511,7 @@ impl BulkPaymentContract {
         expected_sequence: u64,
         all_or_nothing: bool,
     ) -> Result<u64, ContractError> {
+        Self::require_allowed_token(&env, &token)?;
         Self::require_not_paused(&env)?;
         sender.require_auth();
         Self::require_unique_ledger(&env, &sender)?;
@@ -1602,6 +1648,7 @@ impl BulkPaymentContract {
         payments: Vec<PaymentOp>,
         execute_after_ledger: u32,
     ) -> Result<u64, ContractError> {
+        Self::require_allowed_token(&env, &token)?;
         Self::require_not_paused(&env)?;
         sender.require_auth();
 
@@ -1678,6 +1725,8 @@ impl BulkPaymentContract {
             .get(&key)
             .ok_or(ContractError::ScheduledBatchNotFound)?;
 
+        Self::require_allowed_token(&env, &scheduled.token)?;
+
         if scheduled.status != ScheduledBatchStatus::Pending {
             return Err(ContractError::ScheduledBatchConsumed);
         }
@@ -1725,6 +1774,12 @@ impl BulkPaymentContract {
             PERSISTENT_TTL_EXTEND_TO,
         );
 
+        if let Some(reference) = env.storage().persistent()
+            .get::<_, String>(&DataKey::ScheduledReference(scheduled_id))
+        {
+            Self::store_reference(&env, DataKey::BatchReference(batch_id), &reference);
+            BatchReferenceEvent { batch_id, reference }.publish(&env);
+        }
         // Mark scheduled batch as executed
         scheduled.status = ScheduledBatchStatus::Executed;
         env.storage().persistent().set(&key, &scheduled);
@@ -1831,16 +1886,26 @@ impl BulkPaymentContract {
         }
     }
 
-    pub fn get_batch(env: Env, batch_id: u64) -> Result<BatchRecord, ContractError> {
+    pub fn get_batch(env: Env, batch_id: u64) -> Result<BatchDetails, ContractError> {
         let key = DataKey::Batch(batch_id);
-        let record = env
+        let record: BatchRecord = env
             .storage()
             .persistent()
             .get(&key)
             .ok_or(ContractError::BatchNotFound)?;
 
         // Reading state should not modify TTL; extend only on write
-        Ok(record)
+        Ok(BatchDetails {
+            sender: record.sender,
+            token: record.token,
+            total_sent: record.total_sent,
+            success_count: record.success_count,
+            fail_count: record.fail_count,
+            status: record.status,
+            total_failed_amount: record.total_failed_amount,
+            total_refunded: record.total_refunded,
+            reference: env.storage().persistent().get(&DataKey::BatchReference(batch_id)),
+        })
     }
 
     pub fn get_batch_count(env: Env) -> u64 {
@@ -2176,6 +2241,77 @@ impl BulkPaymentContract {
                 status,
             },
         );
+    }
+
+    /// Configure enforcement separately from the approved assets. Disabled by default.
+    pub fn set_token_allowlist_enabled(env: Env, enabled: bool) -> Result<(), ContractError> {
+        Self::require_admin(&env)?;
+        env.storage().instance().set(&DataKey::TokenAllowlistEnabled, &enabled);
+        Ok(())
+    }
+
+    pub fn set_token_allowed(env: Env, token: Address, allowed: bool) -> Result<(), ContractError> {
+        Self::require_admin(&env)?;
+        env.storage().instance().set(&DataKey::AllowedToken(token), &allowed);
+        Ok(())
+    }
+
+    pub fn is_token_allowed(env: Env, token: Address) -> bool {
+        Self::require_allowed_token(&env, &token).is_ok()
+    }
+
+    fn require_allowed_token(env: &Env, token: &Address) -> Result<(), ContractError> {
+        let enabled: bool = env.storage().instance()
+            .get(&DataKey::TokenAllowlistEnabled).unwrap_or(false);
+        let allowed: bool = env.storage().instance()
+            .get(&DataKey::AllowedToken(token.clone())).unwrap_or(false);
+        if enabled && !allowed {
+            return Err(ContractError::TokenNotAllowed);
+        }
+        Ok(())
+    }
+
+    /// Existing entrypoints retain their original arguments.
+    pub fn execute_batch_v2_with_reference(
+        env: Env, sender: Address, token: Address, payments: Vec<PaymentOp>,
+        expected_sequence: u64, all_or_nothing: bool, reference: Option<String>,
+    ) -> Result<u64, ContractError> {
+        Self::validate_reference(&reference)?;
+        let batch_id = Self::execute_batch_v2(env.clone(), sender, token, payments,
+            expected_sequence, all_or_nothing)?;
+        if let Some(reference) = reference {
+            Self::store_reference(&env, DataKey::BatchReference(batch_id), &reference);
+            BatchReferenceEvent { batch_id, reference }.publish(&env);
+        }
+        Ok(batch_id)
+    }
+
+    pub fn schedule_batch_with_reference(
+        env: Env, sender: Address, token: Address, payments: Vec<PaymentOp>,
+        execute_after_ledger: u32, reference: Option<String>,
+    ) -> Result<u64, ContractError> {
+        Self::validate_reference(&reference)?;
+        let scheduled_id = Self::schedule_batch(env.clone(), sender, token, payments,
+            execute_after_ledger)?;
+        if let Some(reference) = reference {
+            Self::store_reference(&env, DataKey::ScheduledReference(scheduled_id), &reference);
+            ScheduledReferenceEvent { scheduled_id, reference }.publish(&env);
+        }
+        Ok(scheduled_id)
+    }
+
+    fn validate_reference(reference: &Option<String>) -> Result<(), ContractError> {
+        if let Some(reference) = reference {
+            if reference.len() > MAX_REFERENCE_LENGTH {
+                return Err(ContractError::ReferenceTooLong);
+            }
+        }
+        Ok(())
+    }
+
+    fn store_reference(env: &Env, key: DataKey, reference: &String) {
+        env.storage().persistent().set(&key, reference);
+        env.storage().persistent().extend_ttl(&key, 100_000, 500_000);
     }
 
     fn require_admin(env: &Env) -> Result<(), ContractError> {

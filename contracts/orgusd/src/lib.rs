@@ -1954,3 +1954,6 @@ mod external_tests;
 #[cfg(test)]
 #[path = "test_upgrade.rs"]
 mod test_upgrade;
+
+#[cfg(test)]
+mod test_admin_edges;
