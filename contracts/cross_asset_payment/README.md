@@ -137,3 +137,7 @@ soroban contract invoke \
 - **`bulk_payment`**: Interoperates for batch cross-asset payouts.
 - **`asset_path_payment`**: Provides direct on-chain DEX path swaps as an alternative to off-chain anchor conversion.
 - **`orgusd`**: Serves as a target stable asset for cross-border payroll settlement.
+
+## Fee-on-Transfer Token Behaviour (Issue #2084)
+
+`initiate_payment` transfers `amount` into the contract and records `record.amount` without checking the actual balance delta received. Fee-on-transfer tokens are **not supported**: a fee deducted on deposit leaves the contract unable to transfer the full `record.amount` during `complete_payment` or `fail_payment`.

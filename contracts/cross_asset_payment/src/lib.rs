@@ -446,6 +446,11 @@ impl CrossAssetPaymentContract {
     }
 
     /// Initiates a cross-asset payment and escrows the source asset in the contract.
+    ///
+    /// ### Token Handling (Issue #2084)
+    /// - Failed `token::Client::transfer` calls abort atomically, leaving payment state unchanged.
+    /// - `complete_payment` and `fail_payment` set terminal status before transferring funds out.
+    /// - Assumes standard SEP-41 1:1 transfers; fee-on-transfer tokens are not supported.
     pub fn initiate_payment(
         env: Env,
         from: Address,

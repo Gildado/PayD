@@ -710,6 +710,11 @@ impl RevenueSplitContract {
     /// - `from` must authorize the transaction.
     /// - Contract must not be paused (circuit breaker).
     /// - Must be the only distribution in this ledger (replay protection).
+    ///
+    /// ### Token Handling (Issue #2083)
+    /// - Failed `token::Client::transfer` calls abort atomically, rolling back ledger/total state.
+    /// - `LastDistributeLedger` is updated before transfers, blocking same-ledger reentrant calls.
+    /// - Fee-on-transfer tokens deduct fees from each recipient's net amount; `TotalDistributed` logs gross.
     pub fn distribute(
         env: Env,
         token: Address,

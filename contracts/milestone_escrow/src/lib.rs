@@ -367,6 +367,12 @@ impl MilestoneEscrowContract {
         Ok(())
     }
 
+    /// Escrows `total_amount` from `sender` and creates a new milestone escrow record.
+    ///
+    /// ### Token Handling (Issue #2082)
+    /// - Failed `token::Client::transfer` calls abort atomically, leaving state unchanged.
+    /// - `release_milestone`, `release_milestones_batch`, and `cancel_escrow` update state before transferring.
+    /// - Assumes standard SEP-41 1:1 transfers; fee-on-transfer tokens are not supported.
     pub fn create_escrow(
         e: Env,
         sender: Address,

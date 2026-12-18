@@ -225,3 +225,7 @@ soroban contract invoke \
 ## Timestamp-Manipulation Review (Issue #1615)
 
 `created_at` is recorded via `e.ledger().timestamp()` at escrow creation for informational/audit purposes only. Milestone release is triggered by verification calls, not by comparing timestamps, so this contract is not exposed to the validator-timestamp regression risk addressed in `vesting_escrow`. No code changes required here.
+
+## Fee-on-Transfer Token Behaviour (Issue #2082)
+
+`create_escrow` transfers `total_amount` into the contract and records that nominal sum without measuring the actual balance received. Fee-on-transfer tokens are **not supported**: a fee deducted on deposit leaves the contract underfunded for subsequent `release_milestone`, `release_milestones_batch`, or `cancel_escrow` payouts.
