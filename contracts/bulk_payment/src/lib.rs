@@ -2526,6 +2526,9 @@ impl BulkPaymentContract {
 mod test;
 
 #[cfg(test)]
+mod test_admin_transfer;
+
+#[cfg(test)]
 mod test_token_handling;
 
 #[cfg(test)]

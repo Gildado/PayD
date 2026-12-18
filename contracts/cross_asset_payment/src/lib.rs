@@ -947,6 +947,9 @@ impl CrossAssetPaymentContract {
 mod test;
 
 #[cfg(test)]
+mod test_admin_transfer;
+
+#[cfg(test)]
 mod test_escrow;
 
 #[cfg(test)]

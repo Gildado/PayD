@@ -8,6 +8,9 @@ use soroban_sdk::{
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod test_admin_transfer;
 #[cfg(test)]
 mod test_fuzz;
 #[cfg(test)]
