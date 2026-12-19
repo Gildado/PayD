@@ -1360,3 +1360,167 @@ fn test_cross_asset_replay_idempotence() {
     let result = client.try_complete_payment(&admin, &payment_id, &recipient);
     assert!(result.is_err(), "cannot re-complete an already completed payment");
 }
+
+// ── Issue #2094: expire_payment Boundary Ledger Tests ──────────────────────
+
+/// Helper: create a payment and return its ID and expiry ledger
+fn create_payment_with_timeout(
+    env: &Env,
+    client: &CrossAssetPaymentContractClient,
+) -> (u64, u32) {
+    let from = Address::generate(env);
+    let token_address = create_token(env, &from, 1_000_000);
+
+    let payment_id = client.initiate_payment(
+        &from,
+        &500,
+        &token_address,
+        &String::from_str(env, "worker-123"),
+        &String::from_str(env, "EUR"),
+        &String::from_str(env, "anchor-eu"),
+    );
+
+    let record = client.get_payment(&payment_id).unwrap();
+    (payment_id, record.expires_after_ledger)
+}
+
+#[test]
+fn test_expire_payment_at_timeout_minus_one_ledger_fails() {
+    let (env, admin, _contract_id, client) = setup();
+
+    env.ledger().set_sequence_number(100);
+    let (payment_id, expires_after) = create_payment_with_timeout(&env, &client);
+
+    env.ledger().set_sequence_number(expires_after - 1);
+
+    let result = client.try_expire_payment(&admin, &payment_id);
+    assert_eq!(
+        result,
+        Err(Ok(CrossAssetPaymentError::PaymentNotExpired)),
+        "payment should not expire one ledger before timeout"
+    );
+}
+
+#[test]
+fn test_expire_payment_at_timeout_ledger_fails() {
+    let (env, admin, _contract_id, client) = setup();
+
+    env.ledger().set_sequence_number(100);
+    let (payment_id, expires_after) = create_payment_with_timeout(&env, &client);
+
+    env.ledger().set_sequence_number(expires_after);
+
+    let result = client.try_expire_payment(&admin, &payment_id);
+    assert_eq!(
+        result,
+        Err(Ok(CrossAssetPaymentError::PaymentNotExpired)),
+        "payment should not expire at exact timeout ledger (boundary is <=)"
+    );
+}
+
+#[test]
+fn test_expire_payment_at_timeout_plus_one_ledger_succeeds() {
+    let (env, admin, _contract_id, client) = setup();
+
+    env.ledger().set_sequence_number(100);
+    let (payment_id, expires_after) = create_payment_with_timeout(&env, &client);
+
+    env.ledger().set_sequence_number(expires_after + 1);
+
+    let result = client.try_expire_payment(&admin, &payment_id);
+    assert!(result.is_ok(), "payment should expire one ledger after timeout");
+}
+
+#[test]
+fn test_expire_payment_refunds_funds_exactly_once() {
+    let (env, admin, contract_id, client) = setup();
+
+    env.ledger().set_sequence_number(100);
+    let from = Address::generate(&env);
+    let token_address = create_token(&env, &from, 1_000_000);
+
+    let payment_id = client.initiate_payment(
+        &from,
+        &500,
+        &token_address,
+        &String::from_str(&env, "worker-123"),
+        &String::from_str(&env, "EUR"),
+        &String::from_str(&env, "anchor-eu"),
+    );
+
+    let record = client.get_payment(&payment_id).unwrap();
+    let from_balance_before = token::Client::new(&env, &token_address).balance(&from);
+
+    env.ledger().set_sequence_number(record.expires_after_ledger + 1);
+
+    client.expire_payment(&admin, &payment_id);
+
+    let from_balance_after = token::Client::new(&env, &token_address).balance(&from);
+    assert_eq!(
+        from_balance_after - from_balance_before,
+        500,
+        "refund should return exact payment amount"
+    );
+
+    let expired_record = client.get_payment(&payment_id).unwrap();
+    assert_eq!(
+        expired_record.status,
+        symbol_short!("refund"),
+        "payment status should be refund after expiry"
+    );
+}
+
+#[test]
+fn test_expire_payment_cannot_be_expired_twice() {
+    let (env, admin, _contract_id, client) = setup();
+
+    env.ledger().set_sequence_number(100);
+    let (payment_id, expires_after) = create_payment_with_timeout(&env, &client);
+
+    env.ledger().set_sequence_number(expires_after + 1);
+
+    client.expire_payment(&admin, &payment_id);
+
+    let result = client.try_expire_payment(&admin, &payment_id);
+    assert!(
+        result.is_err(),
+        "cannot expire an already expired/refunded payment"
+    );
+}
+
+#[test]
+fn test_expire_payment_cannot_expire_completed_payment() {
+    let (env, admin, _contract_id, client) = setup();
+
+    env.ledger().set_sequence_number(100);
+    let (payment_id, expires_after) = create_payment_with_timeout(&env, &client);
+
+    let recipient = Address::generate(&env);
+    client.complete_payment(&admin, &payment_id, &recipient);
+
+    env.ledger().set_sequence_number(expires_after + 1);
+
+    let result = client.try_expire_payment(&admin, &payment_id);
+    assert!(
+        result.is_err(),
+        "cannot expire a completed payment (terminal state)"
+    );
+}
+
+#[test]
+fn test_expire_payment_cannot_expire_failed_payment() {
+    let (env, admin, _contract_id, client) = setup();
+
+    env.ledger().set_sequence_number(100);
+    let (payment_id, expires_after) = create_payment_with_timeout(&env, &client);
+
+    client.update_status(&payment_id, &symbol_short!("failed"));
+
+    env.ledger().set_sequence_number(expires_after + 1);
+
+    let result = client.try_expire_payment(&admin, &payment_id);
+    assert!(
+        result.is_err(),
+        "cannot expire a failed payment (terminal state)"
+    );
+}
