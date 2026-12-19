@@ -1,12 +1,81 @@
-import { Router } from 'express';
+import { Request, Router } from 'express';
 import { createReadStream } from 'fs';
 import fs from 'fs/promises';
 import { ExportController } from '../controllers/exportController.js';
 import { authenticateJWT } from '../middlewares/auth.js';
 import { exportJobService } from '../services/exportJobService.js';
+import { personalDataExportService } from '../services/personalDataExportService.js';
 import logger from '../utils/logger.js';
 
 const router = Router();
+
+function exportRequestId(req: Request): string | undefined {
+  const value = req.headers?.['x-request-id'];
+  return typeof value === 'string' ? value.slice(0, 200) : undefined;
+}
+
+router.post('/personal-data', authenticateJWT, async (req, res) => {
+  try {
+    const result = await personalDataExportService.requestExport(req.user!.id, exportRequestId(req));
+    res.status(202).json({
+      exportId: result.exportId,
+      status: result.status,
+      expiresAt: result.expiresAt,
+      statusUrl: `/api/v1/exports/personal-data/${result.exportId}`,
+      downloadUrl: `/api/v1/exports/personal-data/${result.exportId}/download`,
+    });
+  } catch (error) {
+    logger.error('Failed to queue personal data export', { userId: req.user?.id, error });
+    res.status(503).json({ error: 'Unable to queue personal data export' });
+  }
+});
+
+router.get('/personal-data/:exportId', authenticateJWT, async (req, res) => {
+  try {
+    const status = await personalDataExportService.getStatus(
+      String(req.params.exportId),
+      req.user!.id,
+      exportRequestId(req)
+    );
+    if (!status) {
+      res.status(404).json({ error: 'Export not found' });
+      return;
+    }
+    res.json(status);
+  } catch (error) {
+    logger.error('Failed to read personal data export status', { userId: req.user?.id, error });
+    res.status(500).json({ error: 'Unable to read export status' });
+  }
+});
+
+router.get('/personal-data/:exportId/download', authenticateJWT, async (req, res) => {
+  try {
+    const result = await personalDataExportService.getDownload(
+      String(req.params.exportId),
+      req.user!.id,
+      exportRequestId(req)
+    );
+    if (result.status === 'not_found') {
+      res.status(404).json({ error: 'Export not found' });
+      return;
+    }
+    if (result.status === 'expired') {
+      res.status(410).json({ error: 'Export has expired' });
+      return;
+    }
+    if (result.status === 'not_ready') {
+      res.status(409).json({ error: 'Export is not ready', status: result.jobStatus });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader('Content-Disposition', `attachment; filename="personal-data-${req.params.exportId}.json.gz"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(result.archive);
+  } catch (error) {
+    logger.error('Failed to download personal data export', { userId: req.user?.id, error });
+    res.status(500).json({ error: 'Unable to download export' });
+  }
+});
 
 /**
  * @swagger
