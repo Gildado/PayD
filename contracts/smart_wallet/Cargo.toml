@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Contract account example with mixed Ed25519 and secp256k1 signature verification"
 
+[lints]
+workspace = true
+
 [dependencies]
 soroban-sdk = { workspace = true }
 ed25519-dalek = { version = "2.1.1", default-features = false }

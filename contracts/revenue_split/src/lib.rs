@@ -1,3 +1,4 @@
+//! Revenue distribution by basis points with circuit-breaker and upgrade controls.
 #![no_std]
 
 use soroban_sdk::{
@@ -7,8 +8,13 @@ use soroban_sdk::{
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod test_admin_transfer;
 #[cfg(test)]
 mod test_fuzz;
+#[cfg(test)]
+mod test_max_distribution_boundaries;
 #[cfg(test)]
 mod test_upgrade;
 
@@ -403,6 +409,7 @@ impl RevenueSplitContract {
         Ok(())
     }
 
+    #[allow(clippy::panic)]
     pub fn propose_admin_transfer(
         env: Env,
         proposed_admin: Address,
@@ -708,6 +715,11 @@ impl RevenueSplitContract {
     /// - `from` must authorize the transaction.
     /// - Contract must not be paused (circuit breaker).
     /// - Must be the only distribution in this ledger (replay protection).
+    ///
+    /// ### Token Handling (Issue #2083)
+    /// - Failed `token::Client::transfer` calls abort atomically, rolling back ledger/total state.
+    /// - `LastDistributeLedger` is updated before transfers, blocking same-ledger reentrant calls.
+    /// - Fee-on-transfer tokens deduct fees from each recipient's net amount; `TotalDistributed` logs gross.
     pub fn distribute(
         env: Env,
         token: Address,
@@ -897,6 +909,7 @@ impl RevenueSplitContract {
             .ok_or(RevenueSplitError::NotInitialized)
     }
 
+    #[allow(clippy::expect_used)]
     fn load_recipients(env: &Env) -> Vec<RecipientShare> {
         let key = DataKey::Recipients;
         let shares: Vec<RecipientShare> = env

@@ -1617,3 +1617,134 @@ fn test_vesting_precision_small_amounts() {
     assert_eq!(client.get_vested_amount(), amount);
 }
 
+
+#[test]
+fn test_claim_to_uses_beneficiary_auth_and_shared_accounting() {
+    use soroban_sdk::{IntoVal, testutils::{MockAuth, MockAuthInvoke}};
+    let (e, funder, beneficiary, clawback_admin, admin, token, tokens, _, client) = setup();
+    init_default(&client, &e, &funder, &beneficiary, &token, &clawback_admin, &admin);
+    let destination = Address::generate(&e);
+    e.ledger().set_timestamp(501);
+    e.ledger().set_sequence_number(10);
+    e.mock_auths(&[]);
+    client.mock_auths(&[MockAuth {
+        address: &beneficiary,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "claim_to",
+            args: (destination.clone(),).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]).claim_to(&destination);
+    assert_eq!(tokens.balance(&destination), 5_000);
+    assert_eq!(tokens.balance(&beneficiary), 0);
+    assert_eq!(client.get_config().claimed_amount, 5_000);
+    assert_eq!(client.get_claimable_amount(), 0);
+    e.mock_all_auths();
+    assert_eq!(client.try_claim(), Err(Ok(ContractError::LedgerReplayDetected)));
+    e.mock_all_auths();
+    e.ledger().set_sequence_number(11);
+    e.ledger().set_timestamp(1001);
+    client.claim();
+    assert_eq!(tokens.balance(&beneficiary), 5_000);
+    assert_eq!(client.get_config().claimed_amount, 10_000);
+}
+
+#[test]
+fn test_claim_to_rejects_destination_auth_and_self_destination() {
+    use soroban_sdk::{IntoVal, testutils::{MockAuth, MockAuthInvoke}};
+    let (e, funder, beneficiary, clawback_admin, admin, token, tokens, _, client) = setup();
+    init_default(&client, &e, &funder, &beneficiary, &token, &clawback_admin, &admin);
+    e.ledger().set_timestamp(501);
+    let destination = Address::generate(&e);
+    e.mock_auths(&[]);
+    assert!(client.mock_auths(&[MockAuth {
+        address: &destination,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "claim_to",
+            args: (destination.clone(),).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]).try_claim_to(&destination).is_err());
+    e.mock_all_auths();
+    assert_eq!(client.try_claim_to(&client.address),
+        Err(Ok(ContractError::InvalidDestination)));
+    assert_eq!(client.get_config().claimed_amount, 0);
+    assert_eq!(tokens.balance(&destination), 0);
+    client.claim_to(&destination);
+    assert_eq!(tokens.balance(&destination), 5_000);
+fn admin_transfer_reproposal_accept_and_cancel_edges() {
+    let (e, funder, beneficiary, clawback, admin, token, _, _, client) = setup();
+    init_default(&client, &e, &funder, &beneficiary, &token, &clawback, &admin);
+    assert_eq!(client.try_accept_admin_transfer(), Err(Ok(ContractError::NoPendingAdminTransfer)));
+    assert_eq!(client.get_pending_admin(), None);
+
+    let first = Address::generate(&e);
+    let second = Address::generate(&e);
+    client.propose_admin_transfer(&first);
+    assert_eq!(client.get_pending_admin(), Some(first));
+    let before = e.events().all().len();
+    client.propose_admin_transfer(&second);
+    assert_eq!(e.events().all().len(), before + 1);
+    assert_eq!(client.get_pending_admin(), Some(second.clone()));
+    assert_eq!(client.get_admin(), admin);
+
+    let before = e.events().all().len();
+    client.accept_admin_transfer();
+    assert_eq!(e.events().all().len(), before + 1);
+    assert_eq!(client.get_admin(), second);
+    assert_eq!(client.get_pending_admin(), None);
+    e.as_contract(&client.address, || {
+        assert!(!e.storage().persistent().has(&DataKey::PendingAdmin));
+    });
+    assert_eq!(client.try_cancel_admin_transfer(), Err(Ok(ContractError::NoPendingAdminTransfer)));
+    assert_eq!(client.try_accept_admin_transfer(), Err(Ok(ContractError::NoPendingAdminTransfer)));
+    assert_eq!(e.events().all().len(), before + 1);
+
+    client.propose_admin_transfer(&admin);
+    let before = e.events().all().len();
+    client.cancel_admin_transfer();
+    assert_eq!(e.events().all().len(), before + 1);
+    assert_eq!(client.get_pending_admin(), None);
+    e.as_contract(&client.address, || {
+        assert!(!e.storage().persistent().has(&DataKey::PendingAdmin));
+    });
+}
+
+#[test]
+fn admin_transfer_rejects_wrong_signer_and_revokes_old_admin() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    let (e, funder, beneficiary, clawback, admin, token, _, _, client) = setup();
+    init_default(&client, &e, &funder, &beneficiary, &token, &clawback, &admin);
+    let pending = Address::generate(&e);
+    client.propose_admin_transfer(&pending);
+    let wrong = Address::generate(&e);
+    assert!(client.mock_auths(&[MockAuth {
+        address: &wrong,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "accept_admin_transfer",
+            args: soroban_sdk::vec![&e],
+            sub_invokes: &[],
+        },
+    }]).try_accept_admin_transfer().is_err());
+    assert_eq!(client.get_pending_admin(), Some(pending.clone()));
+    assert_eq!(client.get_admin(), admin);
+    client.mock_all_auths().accept_admin_transfer();
+    let successor = Address::generate(&e);
+    use soroban_sdk::IntoVal;
+    assert!(client.mock_auths(&[MockAuth {
+        address: &admin,
+        invoke: &MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "propose_admin_transfer",
+            args: (successor.clone(),).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]).try_propose_admin_transfer(&successor).is_err());
+    assert_eq!(client.get_admin(), pending);
+    assert_eq!(client.get_pending_admin(), None);
+    client.mock_all_auths().propose_admin_transfer(&successor);
+    assert_eq!(client.get_pending_admin(), Some(successor));
+}

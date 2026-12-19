@@ -1,3 +1,4 @@
+//! Milestone-gated token escrow with verifier approval and partial releases.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 use soroban_sdk::{
@@ -18,6 +19,8 @@ pub struct PendingAdminTransfer {
     pub expires_after_ledger: u32,
 }
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Maximum number of milestones allowed per escrow to bound batch release and cancellation costs.
+pub const MAX_MILESTONES: u32 = 50;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -364,6 +367,12 @@ impl MilestoneEscrowContract {
         Ok(())
     }
 
+    /// Escrows `total_amount` from `sender` and creates a new milestone escrow record.
+    ///
+    /// ### Token Handling (Issue #2082)
+    /// - Failed `token::Client::transfer` calls abort atomically, leaving state unchanged.
+    /// - `release_milestone`, `release_milestones_batch`, and `cancel_escrow` update state before transferring.
+    /// - Assumes standard SEP-41 1:1 transfers; fee-on-transfer tokens are not supported.
     pub fn create_escrow(
         e: Env,
         sender: Address,
@@ -376,7 +385,7 @@ impl MilestoneEscrowContract {
 
         sender.require_auth();
 
-        if milestones.is_empty() || milestones.len() > 50 {
+        if milestones.is_empty() || milestones.len() > MAX_MILESTONES {
             return Err(ContractError::InvalidMilestones);
         }
 
@@ -898,6 +907,9 @@ impl MilestoneEscrowContract {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod test_admin_transfer;
 
 #[cfg(test)]
 mod test_upgrade;

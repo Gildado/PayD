@@ -100,6 +100,22 @@ cargo test -p asset_path_payment --target x86_64-unknown-linux-gnu
 cargo test -p orgusd --target x86_64-unknown-linux-gnu
 ```
 
+## Public interface checks
+
+The [contract capability matrix](CONTRACT_CAPABILITIES.md) is generated from the
+public functions in each production contract's `#[contractimpl]` block. Check it
+with `python3 scripts/check_contract_capabilities.py --check` or update it after
+changing a public interface with `python3 scripts/check_contract_capabilities.py --write`.
+
+The committed TypeScript client bindings under `contracts/bindings/` are generated
+from the built WASM specs. After building contracts with
+`./scripts/verify_contract.sh`, run
+`bash scripts/check_contract_bindings.sh --write` to regenerate the clients, or
+`bash scripts/check_contract_bindings.sh --check` to verify they match the WASM.
+CI checks both generated outputs and runs Clippy on contract libraries. The
+workspace denies `panic!`, `.unwrap()`, and `.expect()` in contract libraries;
+existing exceptions are scoped to the functions that still rely on those paths.
+
 ---
 
 ## Contract Architecture (Issue #1758)

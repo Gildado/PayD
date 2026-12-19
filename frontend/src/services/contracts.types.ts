@@ -1,6 +1,6 @@
 /**
- * Contract Registry Type Definitions
- * Type definitions for the Contract Address Registry API
+ * Contract Address Registry API types, not on-chain contract ABI bindings.
+ * The ABI clients are generated from WASM specs under contracts/bindings/.
  */
 
 export type NetworkType = 'testnet' | 'mainnet';

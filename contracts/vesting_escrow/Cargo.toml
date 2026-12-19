@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Linear vesting escrow contract with cliff, claim, and clawback support"
 
+[lints]
+workspace = true
+
 [dependencies]
 soroban-sdk = { workspace = true }
 

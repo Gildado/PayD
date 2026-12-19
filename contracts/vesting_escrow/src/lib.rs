@@ -1,3 +1,4 @@
+//! Linear token vesting with cliff, beneficiary transfers, and clawback controls.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 use soroban_sdk::{
@@ -55,6 +56,7 @@ pub enum ContractError {
     TimestampRegression = 23,
     /// Pending admin transfer proposal has passed its expiry ledger.
     AdminTransferExpired = 24,
+    InvalidDestination = 25,
 }
 
 // â”€â”€ Events â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -278,6 +280,11 @@ impl VestingContract {
     /// The `admin` address has governance rights (pause, set_admin, bump_ttl).
     /// The `clawback_admin` has operational rights (clawback, partial_clawback,
     /// extend_vesting, transfer_beneficiary).
+    ///
+    /// ### Token Handling (Issue #2081)
+    /// - Failed `token::Client::transfer` calls abort atomically, leaving state unchanged.
+    /// - `claim` and `clawback` update state and ledger replay guards before transferring.
+    /// - Assumes standard SEP-41 1:1 transfers; fee-on-transfer tokens are not supported.
     pub fn initialize(
         e: Env,
         funder: Address,
@@ -591,6 +598,15 @@ impl VestingContract {
     /// The beneficiary must authorize the call. If no new tokens have vested,
     /// the function is a no-op.
     pub fn claim(e: Env) -> Result<(), ContractError> {
+        Self::claim_internal(e, None)
+    }
+
+    /// The beneficiary authorizes delivery to the chosen destination.
+    pub fn claim_to(e: Env, destination: Address) -> Result<(), ContractError> {
+        Self::claim_internal(e, Some(destination))
+    }
+
+    fn claim_internal(e: Env, destination: Option<Address>) -> Result<(), ContractError> {
         Self::require_not_paused(&e)?;
 
         let mut config: VestingConfig = e
@@ -600,6 +616,10 @@ impl VestingContract {
             .ok_or(ContractError::NotInitialized)?;
 
         config.beneficiary.require_auth();
+        let destination = destination.unwrap_or_else(|| config.beneficiary.clone());
+        if destination == e.current_contract_address() {
+            return Err(ContractError::InvalidDestination);
+        }
 
         Self::require_unique_ledger(&e, &DataKey::LastClaimLedger)?;
         Self::require_monotonic_timestamp(&e)?;
@@ -618,7 +638,7 @@ impl VestingContract {
         let client = token::Client::new(&e, &config.token);
         client.transfer(
             &e.current_contract_address(),
-            &config.beneficiary,
+            &destination,
             &claimable,
         );
 
@@ -792,6 +812,7 @@ impl VestingContract {
     // â”€â”€ Read-only accessors â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Returns the amount that has vested at the current ledger timestamp.
+    #[allow(clippy::expect_used)]
     pub fn get_vested_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -802,6 +823,7 @@ impl VestingContract {
     }
 
     /// Returns the amount that is vested and not yet claimed.
+    #[allow(clippy::expect_used)]
     pub fn get_claimable_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -813,6 +835,7 @@ impl VestingContract {
     }
 
     /// Returns the current escrow configuration.
+    #[allow(clippy::expect_used)]
     pub fn get_config(e: Env) -> VestingConfig {
         let config: VestingConfig = e
             .storage()
@@ -826,6 +849,7 @@ impl VestingContract {
     ///
     /// This includes vested-but-unclaimed tokens and, while the grant is active,
     /// future unvested tokens. It never returns a negative value.
+    #[allow(clippy::expect_used)]
     pub fn get_locked_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -836,6 +860,7 @@ impl VestingContract {
     }
 
     /// Returns the vested amount at an arbitrary timestamp without changing state.
+    #[allow(clippy::expect_used)]
     pub fn preview_vested_amount(e: Env, timestamp: u64) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -846,6 +871,7 @@ impl VestingContract {
     }
 
     /// Returns current vesting progress in basis points where 10_000 is 100%.
+    #[allow(clippy::expect_used)]
     pub fn get_vesting_progress_bps(e: Env) -> u32 {
         let config: VestingConfig = e
             .storage()
@@ -857,6 +883,7 @@ impl VestingContract {
     }
 
     /// Returns a compact read-only snapshot of the current escrow state.
+    #[allow(clippy::expect_used)]
     pub fn get_vesting_snapshot(e: Env) -> VestingSnapshot {
         let config: VestingConfig = e
             .storage()

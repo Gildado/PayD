@@ -288,3 +288,179 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn prop_preview_vested_matches_ledger_vested(
+        total_amount in 1i128..1_000_000_000_000,
+        duration in 1u64..1_000_000,
+        cliff_offset in 0u64..1_000_000,
+        elapsed in 0u64..2_000_000,
+    ) {
+        let (e, funder, beneficiary, clawback_admin, admin, token_contract, _, _, client, _) =
+            setup_fuzz_escrow();
+        let start = 10_000u64;
+        let cliff = cliff_offset % (duration + 1);
+        client.initialize(
+            &funder,
+            &beneficiary,
+            &token_contract,
+            &start,
+            &cliff,
+            &duration,
+            &total_amount,
+            &clawback_admin,
+            &admin,
+        );
+
+        let timestamps = [
+            start - 1,
+            start,
+            start + cliff.saturating_sub(1),
+            start + cliff,
+            start + cliff + 1,
+            start + duration - 1,
+            start + duration,
+            start + duration + 1,
+            start + elapsed,
+        ];
+
+        for timestamp in timestamps {
+            e.ledger().set_timestamp(timestamp);
+            prop_assert_eq!(
+                client.preview_vested_amount(&timestamp),
+                client.get_vested_amount(),
+                "preview and ledger query differ at timestamp {timestamp}"
+            );
+        }
+    }
+
+    #[test]
+    fn prop_partial_clawback_preserves_rounding_and_cannot_replay(
+        total_amount in (1i128..1_000_000_000_000)
+            .prop_filter("amount is not divisible by the three-second schedule", |amount| amount % 3 != 0),
+        clawback_divisor in 1i128..=1_000_000,
+    ) {
+        let (e, funder, beneficiary, clawback_admin, admin, token_contract, token_client, _, client, contract_address) =
+            setup_fuzz_escrow();
+        let start = 1_000u64;
+        let duration = 3u64;
+        client.initialize(
+            &funder,
+            &beneficiary,
+            &token_contract,
+            &start,
+            &0,
+            &duration,
+            &total_amount,
+            &clawback_admin,
+            &admin,
+        );
+
+        e.ledger().set_timestamp(start + 1);
+        let vested_before = client.get_vested_amount();
+        let available_unvested = total_amount - vested_before;
+        let clawback_amount = (total_amount / clawback_divisor)
+            .max(1)
+            .min(available_unvested);
+        let original_supply = token_client.balance(&funder) + total_amount;
+
+        client.partial_clawback(&clawback_amount);
+
+        let remaining_unvested = total_amount - vested_before - clawback_amount;
+        prop_assert_eq!(
+            vested_before + clawback_amount + remaining_unvested,
+            total_amount,
+            "vested + clawed + remaining must equal the original grant"
+        );
+        prop_assert_eq!(token_client.balance(&clawback_admin), clawback_amount);
+        prop_assert_eq!(
+            token_client.balance(&contract_address),
+            vested_before + remaining_unvested
+        );
+
+        let clawback_balance = token_client.balance(&clawback_admin);
+        prop_assert!(
+            client.try_partial_clawback(&clawback_amount).is_err(),
+            "a second clawback in the same ledger must be rejected"
+        );
+        prop_assert_eq!(token_client.balance(&clawback_admin), clawback_balance);
+        prop_assert_eq!(
+            token_client.balance(&funder)
+                + token_client.balance(&contract_address)
+                + token_client.balance(&beneficiary)
+                + token_client.balance(&clawback_admin),
+            original_supply
+        );
+    }
+}
+
+#[test]
+fn partial_clawback_of_one_stroop_conserves_non_divisible_grant() {
+    let (e, funder, beneficiary, clawback_admin, admin, token_contract, token_client, _, client, contract_address) =
+        setup_fuzz_escrow();
+    let start = 1_000u64;
+    client.initialize(
+        &funder,
+        &beneficiary,
+        &token_contract,
+        &start,
+        &0,
+        &3,
+        &101,
+        &clawback_admin,
+        &admin,
+    );
+    e.ledger().set_timestamp(start + 2);
+
+    let vested = client.get_vested_amount();
+    client.partial_clawback(&1);
+    let remaining = token_client.balance(&contract_address) - vested;
+
+    assert_eq!(vested, 67);
+    assert_eq!(token_client.balance(&clawback_admin), 1);
+    assert_eq!(vested + 1 + remaining, 101);
+    assert!(client.try_partial_clawback(&1).is_err());
+    assert_eq!(token_client.balance(&clawback_admin), 1);
+}
+
+#[test]
+fn partial_clawback_handles_one_stroop_of_maximum_supply() {
+    let e = Env::default();
+    e.mock_all_auths();
+
+    let funder = Address::generate(&e);
+    let beneficiary = Address::generate(&e);
+    let clawback_admin = Address::generate(&e);
+    let admin = Address::generate(&e);
+    let token_admin = Address::generate(&e);
+    let token_contract = e
+        .register_stellar_asset_contract_v2(token_admin.clone())
+        .address();
+    let token_admin_client = token::StellarAssetClient::new(&e, &token_contract);
+    let token_client = token::Client::new(&e, &token_contract);
+    token_admin_client.mint(&funder, &i128::MAX);
+
+    let contract_id = e.register(VestingContract, ());
+    let client = VestingContractClient::new(&e, &contract_id);
+    let start = 1_000u64;
+    client.initialize(
+        &funder,
+        &beneficiary,
+        &token_contract,
+        &start,
+        &0,
+        &3,
+        &i128::MAX,
+        &clawback_admin,
+        &admin,
+    );
+
+    client.partial_clawback(&1);
+
+    assert_eq!(client.get_config().total_amount, i128::MAX - 1);
+    assert_eq!(token_client.balance(&clawback_admin), 1);
+    assert_eq!(token_client.balance(&contract_id), i128::MAX - 1);
+}
