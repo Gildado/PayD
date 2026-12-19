@@ -12,7 +12,8 @@
     "test:benchmark": "ts-node src/benchmarks/sds-vs-horizon.benchmark.ts",
     "lint": "eslint src/**/*.ts",
     "db:migrate": "ts-node src/db/migrate.ts",
-    "db:migrate:dry-run": "ts-node src/db/migrate.ts --dry-run"
+    "db:migrate:dry-run": "ts-node src/db/migrate.ts --dry-run",
+    "audit:verify": "tsx src/scripts/verifyAuditChain.ts"
   },
   "keywords": [],
   "author": "",

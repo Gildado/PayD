@@ -39,6 +39,7 @@ import circuitBreakerRoutes from '../circuitBreakerRoutes.js';
 import analyticsRoutes from '../analyticsRoutes.js';
 import migrationStatusRoutes from '../migrationStatusRoutes.js';
 import adminAuditRoutes from '../adminAuditRoutes.js';
+import auditIntegrityRoutes from '../auditIntegrityRoutes.js';
 
 const router = Router();
 
@@ -77,5 +78,6 @@ router.use('/circuit-breakers', apiRateLimit(), circuitBreakerRoutes);
 router.use('/analytics', dataRateLimit(), analyticsRoutes);
 router.use('/migrations', apiRateLimit(), migrationStatusRoutes);
 router.use('/admin-audit', dataRateLimit(), adminAuditRoutes);
+router.use('/audit-integrity', dataRateLimit(), auditIntegrityRoutes);
 
 export default router;
