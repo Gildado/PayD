@@ -34,21 +34,32 @@ export class BulkImportController {
       }
 
       if (isCsvContentOversized(csvContent)) {
-        return res.status(413).json(
-          apiErrorResponse(
-            ErrorCodes.PAYLOAD_TOO_LARGE,
-            `CSV content exceeds maximum size of ${MAX_BULK_IMPORT_CSV_BYTES} bytes`
-          )
-        );
+        return res
+          .status(413)
+          .json(
+            apiErrorResponse(
+              ErrorCodes.PAYLOAD_TOO_LARGE,
+              `CSV content exceeds maximum size of ${MAX_BULK_IMPORT_CSV_BYTES} bytes`
+            )
+          );
       }
 
-      const result = await csvPayrollImportService.processCsv(organizationId, csvContent);
+      const dryRun =
+        typeof req.query.dryRun === 'string' && req.query.dryRun.toLowerCase() === 'true';
+      const result = await csvPayrollImportService.processCsv(organizationId, csvContent, dryRun);
 
-      const statusCode = result.errorCount > 0 ? 207 : result.successCount > 0 ? 201 : 200;
+      const statusCode = dryRun
+        ? 200
+        : result.errorCount > 0
+          ? 207
+          : result.successCount > 0
+            ? 201
+            : 200;
 
       res.status(statusCode).json({
-        message:
-          result.errorCount === 0
+        message: dryRun
+          ? 'Dry run completed'
+          : result.errorCount === 0
             ? 'Import completed successfully'
             : 'Import completed with some errors',
         summary: {
@@ -57,6 +68,7 @@ export class BulkImportController {
           errorCount: result.errorCount,
         },
         errors: result.errors,
+        ...(dryRun ? { dryRun: true, rows: result.rows } : {}),
       });
     } catch (error: unknown) {
       if (error instanceof UnsupportedCsvEncodingError) {
