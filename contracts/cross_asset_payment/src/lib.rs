@@ -173,6 +173,8 @@ const PERSISTENT_TTL_EXTEND_TO: u32 = 120_000;
 const PAYMENT_TTL_THRESHOLD: u32 = 100_000;
 const PAYMENT_TTL_EXTEND_TO: u32 = 1_500_000;
 const PAYMENT_TIMEOUT_LEDGERS: u32 = 17_280;
+/// Storage layout version written by `init` and advanced by `migrate`.
+const STATE_VERSION: u32 = 1;
 pub const ADMIN_TRANSFER_EXPIRY_LEDGERS: u32 = 17_280;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ERR_CROSS_ASSET_PAYMENT_LEDGER_REPLAY_DETECTED: &str = "ERR_CROSS_ASSET_PAYMENT_LEDGER_REPLAY_DETECTED: sender already initiated a payment in this ledger";
@@ -954,3 +956,6 @@ mod test_escrow;
 
 #[cfg(test)]
 mod test_upgrade;
+
+#[cfg(test)]
+mod test_invariants;

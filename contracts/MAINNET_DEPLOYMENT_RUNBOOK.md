@@ -315,10 +315,11 @@ If verification fails after deployment but before mainnet traffic:
 
 If a critical security issue is discovered after mainnet deployment:
 
-1. **Engage the circuit breaker** – Pause all affected contracts:
+1. **Engage the circuit breaker** – Pause all affected contracts, then confirm each one reports `true`:
    ```bash
-   for CONTRACT_ID in $ORGUSD_CONTRACT_ID $MILESTONE_ESCROW_ID \
-                       $VESTING_ESCROW_ID $BULK_PAYMENT_ID; do
+   for CONTRACT_ID in $BULK_PAYMENT_ID $CROSS_ASSET_PAYMENT_ID \
+                       $ASSET_PATH_PAYMENT_ID $MILESTONE_ESCROW_ID \
+                       $VESTING_ESCROW_ID $REVENUE_SPLIT_ID; do
      soroban contract invoke \
        --network public \
        --source-account <ADMIN_KEY> \
@@ -326,8 +327,18 @@ If a critical security issue is discovered after mainnet deployment:
        -- \
        set_paused \
        --paused true
+     soroban contract invoke \
+       --network public \
+       --source-account <ADMIN_KEY> \
+       --id $CONTRACT_ID \
+       --send no \
+       -- \
+       is_paused
    done
    ```
+   If a call times out, check `is_paused` before assuming it failed, and repeat it if needed; repeating is safe.
+   `orgusd` and `smart_wallet` have no pause. For `orgusd`, freeze the affected accounts with `freeze`.
+   Practise this on testnet with the [emergency pause drill](MAINTENANCE_GUIDE.md#emergency-pause-drill).
 2. **Announce the pause** – Notify all users and integrators of the pause status
 3. **Coordinate remediation** – Work with the security team and governance
 4. **Deploy patched version** – Once fixes are validated on testnet

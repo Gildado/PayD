@@ -5,7 +5,7 @@
 
 #![cfg(test)]
 
-use soroban_sdk::{Address, Env, String, testutils::Address as _};
+use soroban_sdk::{Address, Env, testutils::Address as _};
 
 use crate::{OrgUsdContract, OrgUsdContractClient};
 
@@ -33,8 +33,8 @@ fn test_state_survives_upgrade_simulation() {
 
     let supply_before = client.total_supply();
 
-    // Simulate upgrade lifecycle
-    client.mark_upgrade(&String::from_str(&env, "0.0.2"));
+    // Simulate a WASM swap: same contract ID, storage untouched
+    env.register_at(&client.address, OrgUsdContract, ());
 
     let supply_after = client.total_supply();
     assert_eq!(
