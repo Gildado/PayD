@@ -68,6 +68,19 @@ const envSchema = z.object({
   EMAIL_PROVIDER: z.enum(['resend', 'sendgrid']).default('resend'),
   EMAIL_FROM_ADDRESS: z.string().default('noreply@payd.example.com'),
   EMAIL_FROM_NAME: z.string().default('PayD Payroll System'),
+  EMAIL_SOFT_BOUNCE_SUPPRESSION_THRESHOLD: z
+    .string()
+    .regex(/^[1-9]\d*$/, 'EMAIL_SOFT_BOUNCE_SUPPRESSION_THRESHOLD must be a positive integer')
+    .default('3'),
+  NOTIFICATION_DIGEST_ENABLED: z.enum(['true', 'false']).default('true'),
+  NOTIFICATION_DIGEST_WINDOW_MS: z
+    .string()
+    .regex(/^[1-9]\d*$/, 'NOTIFICATION_DIGEST_WINDOW_MS must be a positive integer')
+    .default('300000'),
+  NOTIFICATION_DIGEST_MAX_ITEMS: z
+    .string()
+    .regex(/^[1-9]\d*$/, 'NOTIFICATION_DIGEST_MAX_ITEMS must be a positive integer')
+    .default('20'),
   RESEND_API_KEY: z.string().optional(),
   SENDGRID_API_KEY: z.string().optional(),
   SENDGRID_WEBHOOK_PUBLIC_KEY: z.string().optional(),
@@ -142,6 +155,21 @@ export const getNotificationRateLimitConfig = () => ({
     duration: 60_000,
   },
 });
+
+export const getEmailSuppressionConfig = () => ({
+  softBounceThreshold: parseInt(config.EMAIL_SOFT_BOUNCE_SUPPRESSION_THRESHOLD, 10),
+});
+
+export const getNotificationDigestConfig = () => {
+  const windowMs = parseInt(config.NOTIFICATION_DIGEST_WINDOW_MS, 10);
+  const maxItemsPerDigest = parseInt(config.NOTIFICATION_DIGEST_MAX_ITEMS, 10);
+  return {
+    enabled: config.NOTIFICATION_DIGEST_ENABLED === 'true',
+    windowMs: Number.isFinite(windowMs) && windowMs >= 1000 ? windowMs : 300_000,
+    maxItemsPerDigest:
+      Number.isFinite(maxItemsPerDigest) && maxItemsPerDigest >= 1 ? maxItemsPerDigest : 20,
+  };
+};
 
 export const getPoolConfig = () => ({
   min: parseInt(config.DB_POOL_MIN, 10),
