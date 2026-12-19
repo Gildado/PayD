@@ -95,6 +95,83 @@ State is persisted using Soroban `Persistent` storage keys.
    - The contract guarantees that the token balance held at the contract address strictly equals the sum of unresolved liabilities across all active escrows:
      $$\text{contract\_token\_balance} = \sum_{i \in \text{active escrows}} (\text{total\_amount}_i - \text{released\_amount}_i)$$
    - At every lifecycle transition (escrow creation, sequential milestone release, batch release, and sender cancellation), funds are strictly conserved. Completed and cancelled escrows have zero unresolved liability. Validated via property/invariant testing in `test_invariant_escrow_balance_equals_unresolved_liabilities`.
+6. **Bounded Milestone Count (`MAX_MILESTONES = 50`)**:
+   - `create_escrow` rejects empty milestone lists or lists exceeding `MAX_MILESTONES` (`50`) with `ContractError::InvalidMilestones`, bounding storage and execution costs for `release_milestones_batch` and `cancel_escrow`.
+
+---
+
+## Invariants & Threat Model
+
+### Roles
+
+Sender, beneficiary and verifier are set per escrow. They are not contract-wide roles.
+
+| Role | Held by | Can call | Authorization |
+|---|---|---|---|
+| **Admin** | `DataKey::Admin` | `set_admin`, `propose_admin_transfer`, `cancel_admin_transfer`, `set_paused`, `bump_ttl`, `migrate` | `admin.require_auth()` |
+| **Pending admin** | `DataKey::PendingAdmin` | `accept_admin_transfer`, before expiry | `proposed.require_auth()` |
+| **Sender** | `EscrowRecord.sender` | `create_escrow`, `cancel_escrow` | `sender.require_auth()` |
+| **Verifier** | `EscrowRecord.verifier` | `approve_milestone` | `verifier.require_auth()` |
+| **Beneficiary** | `EscrowRecord.beneficiary` | `release_milestone`, `release_milestones_batch` | `beneficiary.require_auth()` |
+| **Anyone** | - | `initialize` (once), all `get_*` views, `is_paused`, `name`, `version`, `author` | None |
+
+The admin cannot approve, release, cancel or redirect an escrow.
+
+### Invariants
+
+Each row names the tests that fail if the invariant is broken. **Untested** means the property comes from reading `src/lib.rs` and no test in this crate covers it. Links point at files, not lines, so search for the test name.
+
+> **Test status:** as of commit `43584c1` this crate's test module does not compile, so `cargo test -p milestone_escrow` runs none of the tests below. `src/test_upgrade.rs` calls `mark_upgrade`, which this contract does not have. With that call removed locally, every test listed here passed except where a row says otherwise. Until that is repaired, treat the links as the intended coverage, not as a passing suite.
+>
+> [`contracts/rbac_tests.rs`](../rbac_tests.rs) has wrong-caller tests for this contract, but no crate includes that file, so it never runs. It is not counted as coverage here.
+
+| # | Invariant | Enforced by |
+|---|---|---|
+| M1 | **Conservation of funds.** For each token, the contract's balance equals the sum of `total_amount - released_amount` over its active escrows. | [`test_invariant_escrow_balance_equals_unresolved_liabilities`](src/test.rs), [`test_sequential_release_balances_never_negative`](src/test.rs), [`test_cancel_sender_balance_exact`](src/test.rs) Holds only if every milestone is created as `Pending` and `initialize` runs first (see Known Limitations). |
+| M2 | **Fully funded at creation.** `create_escrow` pulls the exact sum of all milestone amounts before it stores the escrow. | [`test_create_escrow_success`](src/test.rs), [`test_invariant_escrow_balance_equals_unresolved_liabilities`](src/test.rs) |
+| M3 | **Valid milestones.** An escrow has 1 to 50 milestones, each with an amount above zero, and the total cannot overflow. | [`test_create_escrow_empty_milestones_panics`](src/test.rs), [`test_create_escrow_too_many_milestones_panics`](src/test.rs), [`test_create_escrow_zero_amount_panics`](src/test.rs), [`test_create_escrow_negative_amount_panics`](src/test.rs) Overflow is **untested**. |
+| M4 | **One-way milestone status.** After creation a milestone moves only `Pending` -> `Approved` -> `Released`. It is never approved or paid twice. | [`test_approve_already_approved_panics`](src/test.rs), [`test_approve_released_milestone_panics`](src/test.rs), [`test_release_not_approved_panics`](src/test.rs), [`test_release_already_released_panics`](src/test.rs) |
+| M5 | **No over-release.** `released_amount` never exceeds `total_amount`. The escrow becomes inactive when they are equal. | [`test_release_all_milestones`](src/test.rs), [`test_final_release_deactivates_escrow_when_released_equals_total`](src/test.rs) |
+| M6 | **Batch release is all-or-nothing.** `release_milestones_batch` pays the exact sum of the listed milestones, or nothing if any index is missing, repeated or not approved. | **Untested**: no test calls `release_milestones_batch`. |
+| M7 | **Exact refund on cancel.** `cancel_escrow` returns every unreleased milestone, including approved ones, to the sender. Released funds are not touched. | [`test_cancel_partial_release_unreleased_amount_is_exact`](src/test.rs), [`test_cancel_with_approved_milestones_recovers_full_unreleased`](src/test.rs), [`test_cancel_recovery_exact_accounting`](src/test.rs) |
+| M8 | **Closed escrows stay closed.** A cancelled or fully released escrow rejects approve, release and cancel with `EscrowInactive`. | [`test_cancel_already_cancelled_panics`](src/test.rs), [`test_cancel_fully_released_panics`](src/test.rs) (cancel only). **Untested** for approve and release. |
+| M9 | **Role separation per escrow.** Only the escrow's own verifier approves, its beneficiary releases and its sender cancels. | [`test_tenant_isolation_cross_escrow_approve_rejected`](src/test.rs), [`test_tenant_isolation_cross_escrow_cancel_rejected`](src/test.rs) A wrong-signer release is **untested**. |
+| M10 | **Fixed destinations.** Releases always go to `record.beneficiary` and refunds to `record.sender`. No call changes either address. | [`test_release_milestone_success`](src/test.rs), [`test_cancel_escrow_no_releases`](src/test.rs) |
+| M11 | **One approval and one release per escrow per ledger.** A second one fails with `LedgerReplayDetected`. | [`test_approve_same_ledger_replay_panics`](src/test.rs), [`test_release_same_ledger_replay_panics`](src/test.rs), [`test_approve_two_milestones_same_ledger_fails`](src/test.rs), [`test_release_two_milestones_same_ledger_fails`](src/test.rs), [`test_approve_across_ledgers_succeeds`](src/test.rs) |
+| M12 | **Pause stops all escrow activity.** While paused, create, approve, release and cancel fail with `ContractPaused`. | [`test_create_escrow_when_paused_panics`](src/test.rs), [`test_approve_milestone_when_paused_panics`](src/test.rs), [`test_release_milestone_when_paused_panics`](src/test.rs), [`test_cancel_escrow_when_paused_panics`](src/test.rs) **Untested** for `release_milestones_batch`. |
+| M13 | **Single initialization.** `initialize` succeeds once. | [`test_initialize_twice_panics`](src/test.rs) |
+| M14 | **Unique escrow IDs.** IDs start at 1, increase by one and are not reused. | [`test_create_multiple_escrows`](src/test.rs), [`test_get_escrow_count`](src/test.rs) Broken if escrows are created before `initialize` (see Known Limitations). |
+| M15 | **Expiring admin transfer.** A proposed admin can accept only up to and including `expires_after_ledger` (17,280 ledgers after the proposal). Proposing again restarts the window. | [`test_milestone_accept_expired_admin_transfer_fails`](src/test.rs), [`test_milestone_accept_at_expiry_boundary_passes`](src/test.rs), [`test_milestone_accept_one_after_expiry_boundary_fails`](src/test.rs), [`test_milestone_repropose_resets_expiry`](src/test.rs) |
+| M16 | **Forward-only migration.** `migrate` never lowers `StateVersion`, never repeats a version, and never goes past the compiled `STATE_VERSION`. | [`test_migrate_exceeds_compiled_version_panics`](src/test_upgrade.rs) [`test_migrate_advances_then_rejects_downgrade`](src/test_upgrade.rs) is meant to cover the downgrade case, but its first `migrate(1)` fails because `initialize` already stores version 1. |
+
+### Trust Assumptions
+
+- **The verifier is trusted by the beneficiary and the sender.** It alone decides when a milestone is payable, and it cannot be replaced.
+- **The beneficiary trusts the sender until funds are released.** The sender can cancel at any time and take back milestones that are already approved. Approval is not a payment guarantee.
+- **The admin is trusted for liveness.** It can pause the contract, which blocks releases and refunds for every escrow, but it cannot move funds.
+- **The three parties are assumed to be different addresses.** The contract does not check this.
+- **The token is a standard SEP-41 token.** Balances are pooled per token, so a fee-on-transfer token would make one escrow draw on another's funds.
+
+### Threats Considered
+
+| Threat | Mitigation | Remaining risk |
+|---|---|---|
+| Beneficiary takes unapproved funds | M4, M9 | The sender can create milestones that are already `Approved` |
+| A milestone is paid twice | M4, M5, M11. Status is stored before the transfer | None known |
+| One escrow drains another through the shared balance | M1, M5 | Non-standard tokens |
+| Verifier redirects a payout | M10 | None known. The verifier can refuse to approve |
+| Sender cancels just before a release | None | Release as soon as a milestone is approved |
+| Third party calls `initialize` first and becomes admin | None | Deploy and initialize in one transaction, then check `get_admin` |
+
+### Known Limitations
+
+- **`create_escrow` keeps the milestone status the caller sends.** A milestone created as `Approved` can be released without the verifier. One created as `Released` is paid for by the sender but is never released or refunded, so its amount is stuck in the contract. Clients must send `Pending` for every milestone.
+- **`create_escrow` works before `initialize`, and `initialize` resets `EscrowCount` to 0.** The next escrow then overwrites escrow 1 and its funds are stuck. Initialize before accepting escrows.
+- **No deadline and no dispute process.** If the verifier disappears, the only way out is for the sender to cancel. If the sender disappears too, unapproved funds stay locked.
+- **`cancel_escrow` pays what it can.** If the contract holds less than the amount owed, the sender gets the smaller balance, while `EscrowCancelledEvent.recovered_amount` still reports the full amount.
+- **One approval per escrow per ledger.** There is no batch approval, so approving 50 milestones takes at least 50 ledgers.
+- **`set_admin` does not clear a pending proposal.** If the old admin proposed A and then called `set_admin(B)`, A can still call `accept_admin_transfer` before the proposal expires and take the role from B. Call `cancel_admin_transfer` first.
+- **No on-chain upgrade.** The contract never calls `update_current_contract_wasm`, so its code is fixed once deployed. There is no `mark_upgrade` either.
 
 ---
 
@@ -148,3 +225,7 @@ soroban contract invoke \
 ## Timestamp-Manipulation Review (Issue #1615)
 
 `created_at` is recorded via `e.ledger().timestamp()` at escrow creation for informational/audit purposes only. Milestone release is triggered by verification calls, not by comparing timestamps, so this contract is not exposed to the validator-timestamp regression risk addressed in `vesting_escrow`. No code changes required here.
+
+## Fee-on-Transfer Token Behaviour (Issue #2082)
+
+`create_escrow` transfers `total_amount` into the contract and records that nominal sum without measuring the actual balance received. Fee-on-transfer tokens are **not supported**: a fee deducted on deposit leaves the contract underfunded for subsequent `release_milestone`, `release_milestones_batch`, or `cancel_escrow` payouts.

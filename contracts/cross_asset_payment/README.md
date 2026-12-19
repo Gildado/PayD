@@ -27,8 +27,8 @@ Cross-border payouts often involve foreign exchange conversions where source ass
 | `init` | `env: Env, admin: Address` | `Result<(), CrossAssetPaymentError>` | Public (Once) | Initializes admin address and resets payment counter. |
 | `bump_ttl` | `env: Env` | `()` | Admin | Extends TTL for persistent administrative state keys. |
 | `propose_admin_transfer` | `env: Env, new_admin: Address` | `()` | Admin | Step 1 of two-step admin handoff; proposes `new_admin`. |
-| `accept_admin_transfer` | `env: Env, new_admin: Address` | `Result<(), CrossAssetPaymentError>` | Proposed Admin | Step 2 of two-step admin handoff; caller becomes new admin. |
-| `cancel_admin_transfer` | `env: Env` | `()` | Admin | Cancels pending admin transfer proposal. |
+| `accept_admin_transfer` | `env: Env` | `Result<(), CrossAssetPaymentError>` | Proposed Admin | Step 2 of two-step admin handoff; caller becomes new admin. |
+| `cancel_admin_transfer` | `env: Env` | `Result<(), CrossAssetPaymentError>` | Admin | Cancels pending admin transfer proposal. |
 | `get_pending_admin` | `env: Env` | `Option<Address>` | Public | Returns pending admin address if a proposal exists. |
 | `set_paused` | `env: Env, paused: bool` | `Result<(), CrossAssetPaymentError>` | Admin | Engages or disengages emergency circuit breaker. |
 | `is_paused` | `env: Env` | `bool` | Public | Returns `true` if contract is currently paused. |
@@ -58,6 +58,10 @@ The contract manages state in `Persistent` storage with explicit TTL extensions.
 ### TTL Maintenance Strategy
 - Persistent administrative keys (`Admin`, `PendingAdmin`, `PaymentCount`, `Paused`) are extended to `PERSISTENT_TTL_EXTEND_TO` (120,000 ledgers).
 - Individual `PaymentRecord` keys are extended to `PAYMENT_TTL_EXTEND_TO` (1,500,000 ledgers ~90 days) on read/write.
+
+### Querying Payments by Sender (Canonical Event Index)
+- On-chain storage keys payments solely by `DataKey::Payment(u64)` to avoid unbounded per-sender list growth, storage bloat, and TTL-extension overhead.
+- `PaymentInitiatedEvent` (emitting `payment_id` and `from`) is the canonical index: off-chain indexers should consume contract events to filter or paginate by sender, then fetch details via `get_payment`.
 
 ---
 
@@ -133,3 +137,7 @@ soroban contract invoke \
 - **`bulk_payment`**: Interoperates for batch cross-asset payouts.
 - **`asset_path_payment`**: Provides direct on-chain DEX path swaps as an alternative to off-chain anchor conversion.
 - **`orgusd`**: Serves as a target stable asset for cross-border payroll settlement.
+
+## Fee-on-Transfer Token Behaviour (Issue #2084)
+
+`initiate_payment` transfers `amount` into the contract and records `record.amount` without checking the actual balance delta received. Fee-on-transfer tokens are **not supported**: a fee deducted on deposit leaves the contract unable to transfer the full `record.amount` during `complete_payment` or `fail_payment`.

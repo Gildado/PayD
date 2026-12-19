@@ -1,3 +1,4 @@
+//! Milestone-gated token escrow with verifier approval and partial releases.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 use soroban_sdk::{
@@ -7,7 +8,19 @@ use soroban_sdk::{
 const PERSISTENT_TTL_THRESHOLD: u32 = 20_000;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 120_000;
 const STATE_VERSION: u32 = 1;
+/// Ledgers a pending admin-transfer proposal is valid for (~1 day at 5 s/ledger).
+pub const ADMIN_TRANSFER_EXPIRY_LEDGERS: u32 = 17_280;
+
+/// Stored under [`DataKey::PendingAdmin`] for two-step admin transfer with expiry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct PendingAdminTransfer {
+    pub proposed: Address,
+    pub expires_after_ledger: u32,
+}
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Maximum number of milestones allowed per escrow to bound batch release and cancellation costs.
+pub const MAX_MILESTONES: u32 = 50;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -31,6 +44,8 @@ pub enum ContractError {
     InsufficientEscrowBalance = 16,
     NotProposedAdmin = 17,
     NoPendingAdminTransfer = 18,
+    /// Pending admin transfer proposal has passed its expiry ledger.
+    AdminTransferExpired = 19,
 }
 
 #[contracttype]
@@ -228,9 +243,16 @@ impl MilestoneEscrowContract {
             return Err(ContractError::SameAdmin);
         }
 
+        let record = PendingAdminTransfer {
+            proposed: proposed_admin.clone(),
+            expires_after_ledger: env
+                .ledger()
+                .sequence()
+                .saturating_add(ADMIN_TRANSFER_EXPIRY_LEDGERS),
+        };
         env.storage()
             .persistent()
-            .set(&DataKey::PendingAdmin, &proposed_admin);
+            .set(&DataKey::PendingAdmin, &record);
         env.storage().persistent().extend_ttl(
             &DataKey::PendingAdmin,
             PERSISTENT_TTL_THRESHOLD,
@@ -246,12 +268,17 @@ impl MilestoneEscrowContract {
     }
 
     pub fn accept_admin_transfer(env: Env) -> Result<(), ContractError> {
-        let proposed_admin: Address = env
+        let record: PendingAdminTransfer = env
             .storage()
             .persistent()
             .get(&DataKey::PendingAdmin)
             .ok_or(ContractError::NoPendingAdminTransfer)?;
-        proposed_admin.require_auth();
+
+        if env.ledger().sequence() > record.expires_after_ledger {
+            return Err(ContractError::AdminTransferExpired);
+        }
+
+        record.proposed.require_auth();
 
         let old_admin: Address = env
             .storage()
@@ -261,13 +288,13 @@ impl MilestoneEscrowContract {
 
         env.storage()
             .persistent()
-            .set(&DataKey::Admin, &proposed_admin);
+            .set(&DataKey::Admin, &record.proposed);
         env.storage().persistent().remove(&DataKey::PendingAdmin);
         Self::bump_core_ttl(&env);
 
         AdminTransferAcceptedEvent {
             old_admin,
-            new_admin: proposed_admin,
+            new_admin: record.proposed,
         }
         .publish(&env);
         Ok(())
@@ -281,7 +308,7 @@ impl MilestoneEscrowContract {
             .ok_or(ContractError::NotInitialized)?;
         admin.require_auth();
 
-        let cancelled_admin: Address = env
+        let record: PendingAdminTransfer = env
             .storage()
             .persistent()
             .get(&DataKey::PendingAdmin)
@@ -291,14 +318,21 @@ impl MilestoneEscrowContract {
 
         AdminTransferCancelledEvent {
             admin,
-            cancelled_admin,
+            cancelled_admin: record.proposed,
         }
         .publish(&env);
         Ok(())
     }
 
     pub fn get_pending_admin(env: Env) -> Option<Address> {
-        env.storage().persistent().get(&DataKey::PendingAdmin)
+        let record: PendingAdminTransfer = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingAdmin)?;
+        if env.ledger().sequence() > record.expires_after_ledger {
+            return None;
+        }
+        Some(record.proposed)
     }
 
     pub fn set_paused(env: Env, paused: bool) -> Result<(), ContractError> {
@@ -333,6 +367,12 @@ impl MilestoneEscrowContract {
         Ok(())
     }
 
+    /// Escrows `total_amount` from `sender` and creates a new milestone escrow record.
+    ///
+    /// ### Token Handling (Issue #2082)
+    /// - Failed `token::Client::transfer` calls abort atomically, leaving state unchanged.
+    /// - `release_milestone`, `release_milestones_batch`, and `cancel_escrow` update state before transferring.
+    /// - Assumes standard SEP-41 1:1 transfers; fee-on-transfer tokens are not supported.
     pub fn create_escrow(
         e: Env,
         sender: Address,
@@ -345,7 +385,7 @@ impl MilestoneEscrowContract {
 
         sender.require_auth();
 
-        if milestones.is_empty() || milestones.len() > 50 {
+        if milestones.is_empty() || milestones.len() > MAX_MILESTONES {
             return Err(ContractError::InvalidMilestones);
         }
 
@@ -825,7 +865,51 @@ impl MilestoneEscrowContract {
             PERSISTENT_TTL_EXTEND_TO,
         );
     }
+
+    /// Admin-only state migration entrypoint (Issue #1755).
+    ///
+    /// Advances `StateVersion` to `to_version`. Rejects downgrades, no-ops,
+    /// and targets exceeding the compiled constant.
+    pub fn migrate(env: Env, to_version: u32) -> Result<(), ContractError> {
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)?;
+        admin.require_auth();
+
+        let current: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::StateVersion)
+            .unwrap_or(0);
+
+        if to_version <= current {
+            return Err(ContractError::Unauthorized);
+        }
+
+        assert!(
+            to_version <= STATE_VERSION,
+            "migrate: to_version exceeds compiled STATE_VERSION"
+        );
+
+        let key = DataKey::StateVersion;
+        env.storage().persistent().set(&key, &to_version);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod test_admin_transfer;
+
+#[cfg(test)]
+mod test_upgrade;

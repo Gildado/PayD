@@ -1,0 +1,85 @@
+name: block-vscode-payload
+on:
+  pull_request:
+  push:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Fail on PolinRider editor/install-hook markers
+        shell: bash
+        run: |
+          fail=0
+          err() { echo "::error::$1"; fail=1; }
+          files=$(git ls-files)
+
+          # 1. Known payload files (any directory)
+          while IFS= read -r f; do
+            case "$f" in
+              .github/workflows/block-vscode-payload.yml) continue;;
+            esac
+            if echo "$f" | grep -Eq '(^|/)\.vscode/(inj|init)(\.js)?$'; then err "payload file: $f"; fi
+            if echo "$f" | grep -Eq '(^|/)dist/setup\.js$'; then err "suspicious file: $f"; fi
+            if echo "$f" | grep -Eq '(^|/)(api|init)\.js$'; then err "suspicious file: $f"; fi
+            if echo "$f" | grep -Eq '(^|/)fa-solid(-(500|600|300))?\.(woff2|eot|lfk|llf)$' \
+               && echo "$f" | grep -Eq '\.(lfk|llf)$|fa-solid-(500\.woff2|600\.eot)$'; then
+              err "suspicious font file: $f"
+            fi
+          done <<< "$files"
+
+          # 2. VS Code auto-run tasks
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            if grep -Eq 'folderOpen|"runOn"' "$f"; then err "$f auto-runs a task on folder open"; fi
+          done < <(echo "$files" | grep -E '(^|/)\.vscode/(tasks|settings)\.json$' || true)
+
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            if grep -Eq '"task\.allowAutomaticTasks"[[:space:]]*:[[:space:]]*(true|"on")' "$f"; then
+              err "$f enables task.allowAutomaticTasks"
+            fi
+          done < <(echo "$files" | grep -E '(^|/)\.vscode/settings\.json$' || true)
+
+          # 3. Tasks that fetch or run code
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            if grep -Eq '"command"[[:space:]]*:[[:space:]]*"(node|curl|wget|sh|bash)"' "$f"; then
+              echo "::warning::$f runs node/curl/wget/sh in a task - review it"
+            fi
+          done < <(echo "$files" | grep -E '(^|/)\.vscode/tasks\.json$' || true)
+
+          # 4. package.json install hooks and start scripts that run the payload
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            if grep -Eq '"(pre|post)?install"[[:space:]]*:[[:space:]]*"[^"]*node[[:space:]]+(\./)?(dist/setup|api|init)(\.js)?' "$f"; then
+              err "$f has an install hook running a payload"
+            fi
+            if grep -Eq 'node[[:space:]]+(\./)?(dist/setup|api|init)\.js' "$f"; then
+              err "$f runs node on a suspicious file"
+            fi
+          done < <(echo "$files" | grep -E '(^|/)package\.json$' || true)
+
+          # 5. Config files with code hidden after long whitespace or very long lines
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            if grep -Eq '[ '$'\t'']{80,}[^ '$'\t'']' "$f"; then err "$f has code after a long run of whitespace"; fi
+            if awk 'length > 1000 { found = 1 } END { exit !found }' "$f"; then err "$f has a very long line"; fi
+          done < <(echo "$files" | grep -Ei '(^|/)(postcss|tailwind|eslint|next|jest|vite|vitest|webpack|babel|playwright)\.config\.[cm]?[jt]s$|(^|/)middleware\.[jt]s$' || true)
+
+          # 6. Known PolinRider signature in any script/config file
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              .github/workflows/block-vscode-payload.yml|*fixture*|*block-payload*) continue;;
+            esac
+            if grep -Eq "global\[[[:space:]]*['\"]!['\"][[:space:]]*\]" "$f"; then err "$f contains the PolinRider payload signature"; fi
+          done < <(echo "$files" | grep -E '\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$|config' || true)
+
+          if [ "$fail" -ne 0 ]; then
+            echo "PolinRider-style payload markers found."
+            exit 1
+          fi
+          echo "No PolinRider payload markers found."

@@ -2332,6 +2332,48 @@ fn test_archive_batch_statuses_compresses_entries() {
 }
 
 #[test]
+fn test_archive_batch_statuses_is_idempotent() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    let batch_id = client.execute_batch(&sender, &token, &payments, &0);
+
+    let first_archive = client.archive_batch_statuses(&batch_id);
+    let second_archive = client.archive_batch_statuses(&batch_id);
+
+    assert_eq!(second_archive, first_archive);
+    assert_eq!(
+        client.get_archived_status(&batch_id, &0),
+        PaymentStatus::Sent
+    );
+}
+
+#[test]
+fn test_archive_batch_statuses_handles_empty_batch_range() {
+    let (env, _, _, client) = setup();
+    let batch_id = 42u64;
+    let contract_id = client.address.clone();
+    env.as_contract(&contract_id, || {
+        env.storage().persistent().set(
+            &DataKey::Batch(batch_id),
+            &BatchRecord {
+                sender: Address::generate(&env),
+                token: Address::generate(&env),
+                total_sent: 0,
+                success_count: 0,
+                fail_count: 0,
+                status: soroban_sdk::symbol_short!("complete"),
+                total_failed_amount: 0,
+                total_refunded: 0,
+            },
+        );
+    });
+
+    let map = client.archive_batch_statuses(&batch_id);
+    assert_eq!(map.payment_count, 0);
+    assert!(map.status_words.is_empty());
+}
+
+#[test]
 fn test_archive_16_payments_fits_in_one_word() {
     let env = Env::default();
     env.mock_all_auths();
@@ -2445,6 +2487,54 @@ fn test_reduce_batch_ttl_succeeds() {
 
     let batch_id = client.execute_batch(&sender, &token, &payments, &0);
     client.reduce_batch_ttl(&batch_id);
+}
+
+#[test]
+fn test_archive_and_reduce_batch_ttl_require_admin_auth() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    let batch_id = client.execute_batch(&sender, &token, &payments, &0);
+
+    env.mock_auths(&[]);
+    assert!(client.try_archive_batch_statuses(&batch_id).is_err());
+    assert!(client.try_reduce_batch_ttl(&batch_id).is_err());
+    assert!(client.try_get_batch_status_map(&batch_id).is_err());
+}
+
+#[test]
+fn test_reduce_batch_ttl_extends_expiring_batch_to_floor() {
+    let (env, _, _, client) = setup();
+    let batch_id = 42u64;
+    let contract_id = client.address.clone();
+    let key = DataKey::Batch(batch_id);
+
+    env.ledger().set_sequence_number(116_000);
+    env.as_contract(&contract_id, || {
+        env.storage().persistent().set(
+            &key,
+            &BatchRecord {
+                sender: Address::generate(&env),
+                token: Address::generate(&env),
+                total_sent: 0,
+                success_count: 0,
+                fail_count: 0,
+                status: soroban_sdk::symbol_short!("complete"),
+                total_failed_amount: 0,
+                total_refunded: 0,
+            },
+        );
+    });
+    let aged_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&key)
+    });
+    assert!(aged_ttl < ARCHIVE_TTL_THRESHOLD);
+
+    client.reduce_batch_ttl(&batch_id);
+
+    let extended_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&key)
+    });
+    assert!(extended_ttl >= ARCHIVE_TTL_EXTEND_TO - 1);
 }
 
 #[test]
@@ -5115,4 +5205,202 @@ fn test_tenant_isolation_usage_tracking_per_sender() {
     });
     let result = client.try_execute_batch(&sender_b, &token_id, &payments_b, &1);
     assert!(result.is_ok(), "Sender B usage must be independent of Sender A");
+}
+
+#[test]
+fn test_bulk_payment_admin_transfer_flow() {
+    let (env, _sender, _token, client) = setup();
+    let new_admin = Address::generate(&env);
+
+    assert_eq!(client.get_pending_admin(), None);
+
+    // Step 1: propose
+    client.propose_admin_transfer(&new_admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin.clone()));
+
+    // Step 2: accept
+    client.accept_admin_transfer();
+    assert_eq!(client.get_pending_admin(), None);
+}
+
+#[test]
+fn test_bulk_payment_cancel_admin_transfer() {
+    let (env, _sender, _token, client) = setup();
+    let new_admin = Address::generate(&env);
+
+    client.propose_admin_transfer(&new_admin);
+    assert_eq!(client.get_pending_admin(), Some(new_admin));
+
+    client.cancel_admin_transfer();
+    assert_eq!(client.get_pending_admin(), None);
+}
+
+#[test]
+fn test_bulk_payment_accept_expired_admin_transfer_fails() {
+    let (env, _sender, _token, client) = setup();
+    let new_admin = Address::generate(&env);
+
+    env.ledger().set_sequence_number(1_000);
+    client.propose_admin_transfer(&new_admin);
+
+    // Stale acceptance beyond expiry window
+    env.ledger()
+        .set_sequence_number(1_000 + ADMIN_TRANSFER_EXPIRY_LEDGERS + 1);
+    let result = client.try_accept_admin_transfer();
+    assert_eq!(result, Err(Ok(ContractError::AdminTransferExpired)));
+    assert_eq!(client.get_pending_admin(), None);
+}
+
+#[test]
+fn test_bulk_payment_repropose_resets_expiry() {
+    let (env, _sender, _token, client) = setup();
+    let new_admin = Address::generate(&env);
+
+    env.ledger().set_sequence_number(1_000);
+    client.propose_admin_transfer(&new_admin);
+
+    env.ledger().set_sequence_number(1_000 + 10_000);
+    client.propose_admin_transfer(&new_admin);
+
+    env.ledger()
+        .set_sequence_number(1_000 + ADMIN_TRANSFER_EXPIRY_LEDGERS + 1);
+    let result = client.try_accept_admin_transfer();
+    assert_eq!(result, Ok(Ok(())));
+}
+
+#[test]
+fn test_bulk_payment_accept_at_expiry_boundary_passes() {
+    let (env, _sender, _token, client) = setup();
+    let new_admin = Address::generate(&env);
+
+    env.ledger().set_sequence_number(1_000);
+    client.propose_admin_transfer(&new_admin);
+
+    env.ledger()
+        .set_sequence_number(1_000 + ADMIN_TRANSFER_EXPIRY_LEDGERS);
+    let result = client.try_accept_admin_transfer();
+    assert_eq!(result, Ok(Ok(())));
+}
+
+#[test]
+fn test_bulk_payment_accept_one_after_expiry_boundary_fails() {
+    let (env, _sender, _token, client) = setup();
+    let new_admin = Address::generate(&env);
+
+    env.ledger().set_sequence_number(1_000);
+    client.propose_admin_transfer(&new_admin);
+
+    env.ledger()
+        .set_sequence_number(1_000 + ADMIN_TRANSFER_EXPIRY_LEDGERS + 1);
+    let result = client.try_accept_admin_transfer();
+    assert_eq!(result, Err(Ok(ContractError::AdminTransferExpired)));
+}
+
+#[test]
+fn test_allowlist_enforced_on_every_submission_path() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    assert!(client.is_token_allowed(&token));
+    let scheduled = client.schedule_batch(&sender, &token, &payments, &0);
+    client.set_token_allowlist_enabled(&true);
+    assert!(!client.is_token_allowed(&token));
+    assert_eq!(client.try_execute_batch(&sender, &token, &payments, &0),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    assert_eq!(client.try_execute_batch_partial(&sender, &token, &payments, &0),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    for strict in [true, false] {
+        assert_eq!(client.try_execute_batch_v2(&sender, &token, &payments, &0, &strict),
+            Err(Ok(ContractError::TokenNotAllowed)));
+    }
+    assert_eq!(client.try_schedule_batch(&sender, &token, &payments, &0),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    assert_eq!(client.try_execute_scheduled_batch(&scheduled),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    assert_eq!(client.get_batch_count(), 0);
+    client.set_token_allowed(&token, &true);
+    assert!(client.is_token_allowed(&token));
+    client.execute_scheduled_batch(&scheduled);
+    client.execute_batch_v2(&sender, &token, &payments, &0, &true);
+    client.set_token_allowed(&token, &false);
+    assert_eq!(client.try_schedule_batch(&sender, &token, &payments, &0),
+        Err(Ok(ContractError::TokenNotAllowed)));
+    client.set_token_allowlist_enabled(&false);
+    client.schedule_batch(&sender, &token, &payments, &0);
+}
+
+#[test]
+fn test_allowlist_configuration_requires_admin_auth() {
+    let (env, _, token, client) = setup();
+    env.mock_auths(&[]);
+    assert!(client.try_set_token_allowed(&token, &true).is_err());
+    assert!(client.try_set_token_allowlist_enabled(&true).is_err());
+    assert!(client.is_token_allowed(&token));
+}
+
+#[test]
+fn test_batch_references_roundtrip_and_events() {
+    use soroban_sdk::{IntoVal, Map, Val, TryFromVal, testutils::Events};
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    for strict in [true, false] {
+        let reference = String::from_str(&env, if strict { "payroll-strict" } else { "payroll-partial" });
+        let seq = if strict { 0 } else { 1 };
+        let id = client.execute_batch_v2_with_reference(
+            &sender, &token, &payments, &seq, &strict, &Some(reference.clone()));
+        assert_eq!(client.get_batch(&id).reference, Some(reference.clone()));
+        let (_, topics, data) = env.events().all().last().unwrap();
+        let data: Map<Symbol, Val> = Map::try_from_val(&env, &data).unwrap();
+        assert_eq!(topics.get(1), Some(id.into_val(&env)));
+        assert_eq!(data.get(Symbol::new(&env, "reference")), Some(reference.into_val(&env)));
+    }
+    let reference = String::from_str(&env, "scheduled-payroll");
+    let scheduled = client.schedule_batch_with_reference(
+        &sender, &token, &payments, &0, &Some(reference.clone()));
+    let (_, topics, data) = env.events().all().last().unwrap();
+    let data: Map<Symbol, Val> = Map::try_from_val(&env, &data).unwrap();
+    assert_eq!(topics.get(1), Some(scheduled.into_val(&env)));
+    assert_eq!(data.get(Symbol::new(&env, "reference")), Some(reference.clone().into_val(&env)));
+    let id = client.execute_scheduled_batch(&scheduled);
+    assert_eq!(client.get_batch(&id).reference, Some(reference));
+    let id = client.execute_batch_v2_with_reference(&sender, &token, &payments, &2, &true, &None);
+    assert_eq!(client.get_batch(&id).reference, None);
+    let id = client.execute_batch(&sender, &token, &payments, &3);
+    assert_eq!(client.get_batch(&id).reference, None);
+}
+
+#[test]
+fn test_reference_byte_length_boundaries() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    let max = String::from_str(&env, &"x".repeat(MAX_REFERENCE_LENGTH as usize));
+    let too_long = String::from_str(&env, &"x".repeat(MAX_REFERENCE_LENGTH as usize + 1));
+    assert_eq!(client.try_execute_batch_v2_with_reference(
+        &sender, &token, &payments, &0, &true, &Some(too_long.clone())),
+        Err(Ok(ContractError::ReferenceTooLong)));
+    assert_eq!(client.try_schedule_batch_with_reference(
+        &sender, &token, &payments, &0, &Some(too_long)),
+        Err(Ok(ContractError::ReferenceTooLong)));
+    assert_eq!(client.get_batch_count(), 0);
+    let id = client.execute_batch_v2_with_reference(
+        &sender, &token, &payments, &0, &true, &Some(max.clone()));
+    assert_eq!(client.get_batch(&id).reference, Some(max.clone()));
+    let scheduled = client.schedule_batch_with_reference(
+        &sender, &token, &payments, &0, &Some(max.clone()));
+    let id = client.execute_scheduled_batch(&scheduled);
+    assert_eq!(client.get_batch(&id).reference, Some(max));
+}
+
+#[test]
+fn test_reference_empty_and_utf8_values() {
+    let (env, sender, token, client) = setup();
+    let payments = one_payment(&env);
+    let empty = String::from_str(&env, "");
+    let id = client.execute_batch_v2_with_reference(
+        &sender, &token, &payments, &0, &true, &Some(empty.clone()));
+    assert_eq!(client.get_batch(&id).reference, Some(empty));
+    // Two bytes per character: enforce a byte bound, rather than character count.
+    let utf8 = String::from_str(&env, &"é".repeat(65));
+    assert_eq!(client.try_schedule_batch_with_reference(
+        &sender, &token, &payments, &0, &Some(utf8)),
+        Err(Ok(ContractError::ReferenceTooLong)));
 }

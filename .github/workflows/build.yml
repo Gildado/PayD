@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check case-insensitive path collisions
         run: npm run check:case-collisions
+      - name: Check documentation links
+        run: npm run check:docs-links
       - name: Run documentation tests
         run: npm run test:docs
       - uses: actions/cache@v3
