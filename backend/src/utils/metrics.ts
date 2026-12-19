@@ -252,6 +252,41 @@ export const circuitBreakerTransitionsTotal = new Counter({
   registers: [register],
 });
 
+// ─── Notification & Email Reliability Metrics (#2032-#2035) ──────────────────
+
+/**
+ * Counter tracking permanently invalid push notification tokens automatically removed.
+ * Labels are strictly bounded: platform (ios|android|web) and reason (unregistered|invalid_token|gone).
+ */
+export const pushInvalidTokensRemoved = new Counter({
+  name: 'push_invalid_tokens_removed_total',
+  help: 'Total number of permanently invalid push notification tokens automatically removed',
+  labelNames: ['platform', 'reason'],
+  registers: [register],
+});
+
+/**
+ * Counter tracking email suppression events and blocked sends.
+ * Labels are strictly bounded: action (suppressed|blocked_send|overridden) and reason (hard_bounce|soft_bounce|complaint|manual).
+ */
+export const emailSuppressionEventsTotal = new Counter({
+  name: 'email_suppression_events_total',
+  help: 'Total number of email suppression list events and blocked sends',
+  labelNames: ['action', 'reason'],
+  registers: [register],
+});
+
+/**
+ * Counter tracking notification digest batches created and delivered.
+ * Labels are strictly bounded: category and status (queued|flushed|delivered|failed).
+ */
+export const notificationDigestBatchesTotal = new Counter({
+  name: 'notification_digest_batches_total',
+  help: 'Total number of notification digest batches processed',
+  labelNames: ['category', 'status'],
+  registers: [register],
+});
+
 // ─── Active Event Loop Monitoring ────────────────────────────────────────────
 
 const lagCheckInterval = setInterval(() => {

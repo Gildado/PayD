@@ -17,6 +17,7 @@ import {
   type CustomReportRow,
 } from '../exportService.js';
 import { createExportDownloadToken } from '../../utils/exportDownloadToken.js';
+import { emailDeliveryTracking } from '../emailDeliveryTrackingService.js';
 
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const SIGNED_LINK_TTL_SEC = 900;
@@ -66,14 +67,33 @@ export class EmailDeliveryChannel implements IReportDelivery {
         throw new Error('Invalid email configuration');
       }
 
-      const recipients = config.config.recipients || [];
-      if (recipients.length === 0) {
+      const configuredRecipients = config.config.recipients || [];
+      if (configuredRecipients.length === 0) {
         throw new Error('No recipients configured');
+      }
+
+      const recipients: string[] = [];
+      for (const recipient of configuredRecipients) {
+        const suppression = await emailDeliveryTracking.checkSuppression(recipient);
+        if (suppression.suppressed) {
+          emailDeliveryTracking.recordSuppressedSendBlocked(recipient, suppression);
+        } else {
+          recipients.push(recipient);
+        }
+      }
+
+      if (recipients.length === 0) {
+        logger.warn('All report email recipients are suppressed; skipping delivery', {
+          executionId: result.executionId,
+          suppressedCount: configuredRecipients.length,
+        });
+        return;
       }
 
       const subject = config.config.subject || 'Report Generated';
       const { attachments, downloadLink } = await this.buildAttachments(result);
       const htmlContent = this.buildEmailContent(result, config, downloadLink);
+      const textContent = this.buildTextContent(result, config, downloadLink);
 
       const retryPolicy = config.retryPolicy || {
         maxRetries: 3,
@@ -88,6 +108,7 @@ export class EmailDeliveryChannel implements IReportDelivery {
             to: recipients,
             subject,
             html: htmlContent,
+            text: textContent,
             attachments,
           });
         },
@@ -219,6 +240,42 @@ export class EmailDeliveryChannel implements IReportDelivery {
         </body>
       </html>
     `;
+  }
+
+  /**
+   * Builds plain-text alternative for the report email
+   */
+  private buildTextContent(
+    result: ReportResult,
+    config: DeliveryConfig,
+    downloadLink: string | null
+  ): string {
+    const title = config.config.subject || 'Report Generated';
+    const timestamp = new Date(result.summary.generatedAt).toLocaleString();
+    const lines = [
+      title,
+      '='.repeat(Math.min(title.length, 60)),
+      '',
+      'Your report has been successfully generated.',
+    ];
+
+    if (downloadLink) {
+      lines.push('', `Download the report: ${downloadLink}`);
+    }
+
+    lines.push(
+      '',
+      'Summary:',
+      `- Total Records: ${result.summary.totalRecords}`,
+      `- Processed Records: ${result.summary.processedRecords}`,
+      `- Failed Records: ${result.summary.failedRecords}`,
+      `- Format: ${result.format}`,
+      '',
+      `Generated: ${timestamp}`,
+      'This is an automated message. Please do not reply to this email.'
+    );
+
+    return lines.join('\n');
   }
 
   private async buildAttachments(result: ReportResult): Promise<{

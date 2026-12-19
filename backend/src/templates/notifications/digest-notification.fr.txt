@@ -1,0 +1,20 @@
+{{digestTitle}}
+================
+{{organizationName}} | {{windowRange}}
+
+Bonjour {{recipientName}},
+
+{{totalEvents}} notifications ont été regroupées dans ce résumé ({{categoryLabel}}).
+
+RESUME PAR TYPE D'EVENEMENT
+---------------------------
+{{eventTypeCountsText}}
+
+ACTIVITE RECENTE
+----------------
+{{itemsText}}
+
+{{actionLinkText}}
+
+---
+Ceci est un résumé automatique de {{organizationName}}.

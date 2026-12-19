@@ -1,0 +1,23 @@
+PAGO RECIBIDO
+=============
+
+Estimado/a {{employeeFirstName}} {{employeeLastName}},
+
+Ha recibido un pago de {{organizationName}}.
+
+MONTO: {{amount}}
+
+DETALLES DE LA TRANSACCION
+--------------------------
+Monto: {{amount}}
+Fecha: {{paymentDate}}
+Hash de la transacción: {{transactionHash}}
+
+Ver en el explorador de blockchain:
+{{transactionUrl}}
+
+Este pago se ha registrado correctamente en la red Stellar. Puede verificar la transacción utilizando el enlace anterior.
+
+---
+Esta es una notificación automática de {{organizationName}}.
+Si tiene alguna pregunta, comuníquese con su administrador de nómina.
