@@ -1,0 +1,23 @@
+PAIEMENT RECU
+=============
+
+Bonjour {{employeeFirstName}} {{employeeLastName}},
+
+Vous avez reçu un paiement de la part de {{organizationName}}.
+
+MONTANT : {{amount}}
+
+DETAILS DE LA TRANSACTION
+-------------------------
+Montant : {{amount}}
+Date : {{paymentDate}}
+Hash de transaction : {{transactionHash}}
+
+Voir sur l'explorateur blockchain :
+{{transactionUrl}}
+
+Ce paiement a été enregistré avec succès sur la blockchain Stellar. Vous pouvez vérifier la transaction via le lien ci-dessus.
+
+---
+Ceci est une notification automatique de {{organizationName}}.
+Pour toute question, veuillez contacter votre administrateur de paie.
