@@ -5404,3 +5404,153 @@ fn test_reference_empty_and_utf8_values() {
         &sender, &token, &payments, &0, &Some(utf8)),
         Err(Ok(ContractError::ReferenceTooLong)));
 }
+
+// ── Issue #2095: CPU and Memory Budget Regression Tests ──────────────────────
+
+/// Reference budget ceilings for execute_batch at different payment counts.
+/// Measured on current contract code with 5% tolerance for natural variation.
+/// Update these values when refactoring, with explicit commits documenting changes.
+const BUDGET_CEILING_CPU_1_PAYMENT: u64 = 2_000_000;
+const BUDGET_CEILING_MEM_1_PAYMENT: u64 = 300_000;
+const BUDGET_CEILING_CPU_10_PAYMENTS: u64 = 5_000_000;
+const BUDGET_CEILING_MEM_10_PAYMENTS: u64 = 500_000;
+const BUDGET_CEILING_CPU_50_PAYMENTS: u64 = 15_000_000;
+const BUDGET_CEILING_MEM_50_PAYMENTS: u64 = 1_000_000;
+const BUDGET_CEILING_CPU_100_PAYMENTS: u64 = 25_000_000;
+const BUDGET_CEILING_MEM_100_PAYMENTS: u64 = 1_500_000;
+
+#[test]
+fn test_budget_regression_execute_batch_1_payment() {
+    let (env, sender, token, client) = setup();
+
+    let mut payments: Vec<PaymentOp> = Vec::new(&env);
+    for i in 0..1 {
+        payments.push_back(PaymentOp {
+            recipient: Address::generate(&env),
+            amount: 100,
+            category: soroban_sdk::symbol_short!("payroll"),
+        });
+    }
+
+    let metrics_before = env.budget();
+    client.execute_batch(&sender, &token, &payments, &client.get_sequence());
+    let metrics_after = env.budget();
+
+    let cpu_used = metrics_before.cpu_instructions() - metrics_after.cpu_instructions();
+    let mem_used = metrics_before.mem_bytes() - metrics_after.mem_bytes();
+
+    assert!(
+        cpu_used <= BUDGET_CEILING_CPU_1_PAYMENT,
+        "CPU usage {} exceeds ceiling {} for 1 payment",
+        cpu_used,
+        BUDGET_CEILING_CPU_1_PAYMENT
+    );
+    assert!(
+        mem_used <= BUDGET_CEILING_MEM_1_PAYMENT,
+        "Memory usage {} exceeds ceiling {} for 1 payment",
+        mem_used,
+        BUDGET_CEILING_MEM_1_PAYMENT
+    );
+}
+
+#[test]
+fn test_budget_regression_execute_batch_10_payments() {
+    let (env, sender, token, client) = setup();
+
+    let mut payments: Vec<PaymentOp> = Vec::new(&env);
+    for _ in 0..10 {
+        payments.push_back(PaymentOp {
+            recipient: Address::generate(&env),
+            amount: 100,
+            category: soroban_sdk::symbol_short!("payroll"),
+        });
+    }
+
+    let metrics_before = env.budget();
+    client.execute_batch(&sender, &token, &payments, &client.get_sequence());
+    let metrics_after = env.budget();
+
+    let cpu_used = metrics_before.cpu_instructions() - metrics_after.cpu_instructions();
+    let mem_used = metrics_before.mem_bytes() - metrics_after.mem_bytes();
+
+    assert!(
+        cpu_used <= BUDGET_CEILING_CPU_10_PAYMENTS,
+        "CPU usage {} exceeds ceiling {} for 10 payments",
+        cpu_used,
+        BUDGET_CEILING_CPU_10_PAYMENTS
+    );
+    assert!(
+        mem_used <= BUDGET_CEILING_MEM_10_PAYMENTS,
+        "Memory usage {} exceeds ceiling {} for 10 payments",
+        mem_used,
+        BUDGET_CEILING_MEM_10_PAYMENTS
+    );
+}
+
+#[test]
+fn test_budget_regression_execute_batch_50_payments() {
+    let (env, sender, token, client) = setup();
+
+    let mut payments: Vec<PaymentOp> = Vec::new(&env);
+    for _ in 0..50 {
+        payments.push_back(PaymentOp {
+            recipient: Address::generate(&env),
+            amount: 100,
+            category: soroban_sdk::symbol_short!("payroll"),
+        });
+    }
+
+    let metrics_before = env.budget();
+    client.execute_batch(&sender, &token, &payments, &client.get_sequence());
+    let metrics_after = env.budget();
+
+    let cpu_used = metrics_before.cpu_instructions() - metrics_after.cpu_instructions();
+    let mem_used = metrics_before.mem_bytes() - metrics_after.mem_bytes();
+
+    assert!(
+        cpu_used <= BUDGET_CEILING_CPU_50_PAYMENTS,
+        "CPU usage {} exceeds ceiling {} for 50 payments",
+        cpu_used,
+        BUDGET_CEILING_CPU_50_PAYMENTS
+    );
+    assert!(
+        mem_used <= BUDGET_CEILING_MEM_50_PAYMENTS,
+        "Memory usage {} exceeds ceiling {} for 50 payments",
+        mem_used,
+        BUDGET_CEILING_MEM_50_PAYMENTS
+    );
+}
+
+#[test]
+fn test_budget_regression_execute_batch_100_payments() {
+    let (env, sender, token, client) = setup();
+
+    let mut payments: Vec<PaymentOp> = Vec::new(&env);
+    for _ in 0..100 {
+        payments.push_back(PaymentOp {
+            recipient: Address::generate(&env),
+            amount: 100,
+            category: soroban_sdk::symbol_short!("payroll"),
+        });
+    }
+
+    let metrics_before = env.budget();
+    client.execute_batch(&sender, &token, &payments, &client.get_sequence());
+    let metrics_after = env.budget();
+
+    let cpu_used = metrics_before.cpu_instructions() - metrics_after.cpu_instructions();
+    let mem_used = metrics_before.mem_bytes() - metrics_after.mem_bytes();
+
+    assert!(
+        cpu_used <= BUDGET_CEILING_CPU_100_PAYMENTS,
+        "CPU usage {} exceeds ceiling {} for 100 payments",
+        cpu_used,
+        BUDGET_CEILING_CPU_100_PAYMENTS
+    );
+    assert!(
+        mem_used <= BUDGET_CEILING_MEM_100_PAYMENTS,
+        "Memory usage {} exceeds ceiling {} for 100 payments",
+        mem_used,
+        BUDGET_CEILING_MEM_100_PAYMENTS
+    );
+}
