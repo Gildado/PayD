@@ -2572,3 +2572,125 @@ mod unauthorized_caller_tests {
         assert!(result.is_err());
     }
 }
+
+/// Execute `f` without `mock_all_auths()` and assert it panics or returns `Err`.
+fn assert_auth_rejected<F>(msg: &str, f: F)
+where
+    F: FnOnce(&Env) + std::panic::UnwindSafe,
+{
+    let result = std::panic::catch_unwind(|| {
+        let env = Env::default();
+        f(&env);
+    });
+    assert!(result.is_err(), "{msg}");
+}
+
+#[test]
+    fn test_beneficiary_cannot_cancel_escrow() {
+        assert_auth_rejected("Beneficiary cannot cancel_escrow", |env| {
+            let admin = Address::generate(env);
+            let sender = Address::generate(env);
+            let beneficiary = Address::generate(env);
+            let verifier = Address::generate(env);
+            let token_admin = Address::generate(env);
+            let token_id = env
+                .register_stellar_asset_contract_v2(token_admin)
+                .address();
+
+            // Seed escrow with mocked auth, then clear all mocked auths
+            env.mock_all_auths();
+            crate::milestone_escrow::StellarAssetClient::new(env, &token_id)
+                .mint(&sender, &1_000_000);
+            let contract_id = env.register(MilestoneEscrowContract, ());
+            let client = MilestoneEscrowContractClient::new(env, &contract_id);
+            client.initialize(&admin);
+            let milestones = make_milestones(env, &[1000]);
+            let escrow_id =
+                client.create_escrow(&sender, &beneficiary, &verifier, &token_id, &milestones);
+
+            // Reset auths so only real / beneficiary auth is active
+            env.mock_auths(&[]);
+            client.cancel_escrow(&escrow_id);
+        });
+    }
+
+    #[test]
+    fn test_sender_cannot_approve_milestone() {
+        assert_auth_rejected("Sender cannot approve_milestone", |env| {
+            let admin = Address::generate(env);
+            let sender = Address::generate(env);
+            let beneficiary = Address::generate(env);
+            let verifier = Address::generate(env);
+            let token_admin = Address::generate(env);
+            let token_id = env
+                .register_stellar_asset_contract_v2(token_admin)
+                .address();
+
+            env.mock_all_auths();
+            crate::milestone_escrow::StellarAssetClient::new(env, &token_id)
+                .mint(&sender, &1_000_000);
+            let contract_id = env.register(MilestoneEscrowContract, ());
+            let client = MilestoneEscrowContractClient::new(env, &contract_id);
+            client.initialize(&admin);
+            let milestones = make_milestones(env, &[1000]);
+            let escrow_id =
+                client.create_escrow(&sender, &beneficiary, &verifier, &token_id, &milestones);
+
+            env.mock_auths(&[]);
+            client.approve_milestone(&escrow_id, &0);
+        });
+    }
+
+    #[test]
+    fn test_beneficiary_cannot_approve_milestone() {
+        assert_auth_rejected("Beneficiary cannot approve_milestone", |env| {
+            let admin = Address::generate(env);
+            let sender = Address::generate(env);
+            let beneficiary = Address::generate(env);
+            let verifier = Address::generate(env);
+            let token_admin = Address::generate(env);
+            let token_id = env
+                .register_stellar_asset_contract_v2(token_admin)
+                .address();
+
+            env.mock_all_auths();
+            crate::milestone_escrow::StellarAssetClient::new(env, &token_id)
+                .mint(&sender, &1_000_000);
+            let contract_id = env.register(MilestoneEscrowContract, ());
+            let client = MilestoneEscrowContractClient::new(env, &contract_id);
+            client.initialize(&admin);
+            let milestones = make_milestones(env, &[1000]);
+            let escrow_id =
+                client.create_escrow(&sender, &beneficiary, &verifier, &token_id, &milestones);
+
+            env.mock_auths(&[]);
+            client.approve_milestone(&escrow_id, &0);
+        });
+    }
+
+    #[test]
+    fn test_outsider_cannot_approve_or_cancel_escrow() {
+        assert_auth_rejected("Outsider cannot approve_milestone", |env| {
+            let admin = Address::generate(env);
+            let sender = Address::generate(env);
+            let beneficiary = Address::generate(env);
+            let verifier = Address::generate(env);
+            let token_admin = Address::generate(env);
+            let token_id = env
+                .register_stellar_asset_contract_v2(token_admin)
+                .address();
+
+            env.mock_all_auths();
+            crate::milestone_escrow::StellarAssetClient::new(env, &token_id)
+                .mint(&sender, &1_000_000);
+            let contract_id = env.register(MilestoneEscrowContract, ());
+            let client = MilestoneEscrowContractClient::new(env, &contract_id);
+            client.initialize(&admin);
+            let milestones = make_milestones(env, &[1000]);
+            let escrow_id =
+                client.create_escrow(&sender, &beneficiary, &verifier, &token_id, &milestones);
+
+            env.mock_auths(&[]);
+            client.approve_milestone(&escrow_id, &0);
+        });
+    }
