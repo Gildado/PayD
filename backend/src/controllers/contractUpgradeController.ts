@@ -19,6 +19,13 @@ const simulateBodySchema = z.object({
   notes: z.string().max(1000).optional(),
 });
 
+const dryRunSimulateBodySchema = z.object({
+  newWasmHash: wasmHashSchema,
+  initiatedBy: z.string().min(56).max(64, 'initiatedBy must be a Stellar public key (G...)'),
+  targetVersion: z.string().min(1).max(64).optional(),
+  migrationEntrypoints: z.array(z.string().min(1).max(64)).max(20).optional(),
+});
+
 const executeBodySchema = z.object({
   adminSecret: z.string().min(56, 'adminSecret must be a valid Stellar secret key (S...)'),
 });
@@ -110,6 +117,31 @@ export class ContractUpgradeController {
       const result = await ContractUpgradeService.validateWasmHash(registryId, newWasmHash);
 
       res.status(200).json({ success: true, ...result });
+    } catch (error: unknown) {
+      ContractUpgradeController.handleError(error, res);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // POST /api/v1/contracts/:registryId/simulate
+  // -------------------------------------------------------------------------
+
+  /**
+   * Read-only dry-run upgrade simulation (#2010).
+   * Validates WASM hash, version metadata, and migration entrypoints without
+   * mutating DB upgrade logs or submitting any on-chain transaction.
+   */
+  static async dryRunSimulate(req: Request, res: Response): Promise<void> {
+    try {
+      const { registryId } = registryIdSchema.parse(req.params);
+      const body = dryRunSimulateBodySchema.parse(req.body);
+
+      const result = await ContractUpgradeService.dryRunSimulateUpgrade(registryId, body);
+
+      res.status(200).json({
+        success: true,
+        ...result,
+      });
     } catch (error: unknown) {
       ContractUpgradeController.handleError(error, res);
     }

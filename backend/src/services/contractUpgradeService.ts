@@ -107,6 +107,61 @@ export interface ExecuteUpgradeResult {
   status: 'executing';
 }
 
+export interface DryRunMigrationEntrypointResult {
+  name: string;
+  status: 'verified' | 'missing_or_failed' | 'skipped';
+  error?: string;
+}
+
+export type VersionChangeType = 'major' | 'minor' | 'patch' | 'same' | 'downgrade' | 'unknown';
+
+export interface DryRunUpgradeOptions {
+  newWasmHash: string;
+  initiatedBy: string;
+  targetVersion?: string;
+  migrationEntrypoints?: string[];
+}
+
+export interface DryRunRpcClient {
+  getLedgerEntries: (
+    ...keys: xdr.LedgerKey[]
+  ) => Promise<{ entries?: unknown[] }>;
+  getAccount: (address: string) => Promise<any>;
+  simulateTransaction: (tx: any) => Promise<any>;
+  sendTransaction?: (...args: unknown[]) => Promise<unknown>;
+}
+
+export interface DryRunUpgradeSimulationResult {
+  dryRun: true;
+  stateChanged: false;
+  compatible: boolean;
+  contract: {
+    id: number;
+    name: string;
+    contractId: string;
+    network: string;
+    currentVersion: string;
+    targetVersion: string | null;
+  };
+  wasmValidation: {
+    valid: boolean;
+    formatValid: boolean;
+    differsFromCurrent: boolean;
+    uploadedOnChain: boolean | null;
+    currentWasmHash: string;
+    newWasmHash: string;
+    reason?: string;
+  };
+  versionCheck: {
+    currentVersion: string;
+    targetVersion: string | null;
+    changeType: VersionChangeType;
+  };
+  migrationEntrypoints: DryRunMigrationEntrypointResult[];
+  simulation: UpgradeSimulationResult;
+  warnings: string[];
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -139,6 +194,82 @@ function buildDefaultMigrationSteps(): MigrationStep[] {
  */
 function stroopsToXlm(stroops: string | number): string {
   return (Number(stroops) / 10_000_000).toFixed(7);
+}
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+}
+
+function parseSemver(version: string | undefined | null): ParsedSemver | null {
+  if (!version) return null;
+  const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return null;
+  return {
+    major: parseInt(match[1], 10),
+    minor: parseInt(match[2], 10),
+    patch: parseInt(match[3], 10),
+  };
+}
+
+function classifyVersionChange(
+  currentVersion: string,
+  targetVersion?: string
+): { changeType: VersionChangeType; warnings: string[] } {
+  const warnings: string[] = [];
+  if (!targetVersion || targetVersion.trim().length === 0) {
+    warnings.push(
+      'Target version metadata not provided; unable to verify semantic version compatibility.'
+    );
+    return { changeType: 'unknown', warnings };
+  }
+
+  const cur = parseSemver(currentVersion);
+  const tgt = parseSemver(targetVersion);
+  if (!cur || !tgt) {
+    warnings.push(
+      `Unable to compare non-semver versions ("${currentVersion}" -> "${targetVersion}").`
+    );
+    return { changeType: 'unknown', warnings };
+  }
+
+  const curTuple = [cur.major, cur.minor, cur.patch];
+  const tgtTuple = [tgt.major, tgt.minor, tgt.patch];
+  let cmp = 0;
+  for (let i = 0; i < 3; i++) {
+    if (tgtTuple[i] !== curTuple[i]) {
+      cmp = tgtTuple[i] > curTuple[i] ? 1 : -1;
+      break;
+    }
+  }
+
+  if (cmp === 0) {
+    warnings.push(
+      `Target version (${targetVersion}) matches currently deployed version (${currentVersion}); bump version metadata for audit traceability.`
+    );
+    return { changeType: 'same', warnings };
+  }
+
+  if (cmp < 0) {
+    warnings.push(
+      `Target version (${targetVersion}) is lower than deployed version (${currentVersion}); downgrading may cause storage schema incompatibility.`
+    );
+    return { changeType: 'downgrade', warnings };
+  }
+
+  if (tgt.major > cur.major) {
+    warnings.push(
+      `Major version upgrade (${currentVersion} -> ${targetVersion}) may introduce breaking storage or ABI changes; verify migration entrypoints before executing.`
+    );
+    return { changeType: 'major', warnings };
+  }
+
+  if (tgt.minor > cur.minor) {
+    return { changeType: 'minor', warnings };
+  }
+
+  return { changeType: 'patch', warnings };
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +397,251 @@ export class ContractUpgradeService {
     }
 
     return { valid: true };
+  }
+
+  // -------------------------------------------------------------------------
+  // Dry-run Upgrade Simulation (zero DB writes, zero on-chain submissions)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Read-only dry-run upgrade simulation (#2010).
+   * Validates WASM hash format + on-chain upload, inspects version metadata
+   * compatibility, simulates the upgrade invocation via Soroban RPC, and
+   * probes requested migration entrypoints — strictly without writing any DB
+   * state or submitting any transaction on-chain.
+   */
+  static async dryRunSimulateUpgrade(
+    registryId: number,
+    options: DryRunUpgradeOptions,
+    rpcClient?: DryRunRpcClient
+  ): Promise<DryRunUpgradeSimulationResult> {
+    const contract = await ContractUpgradeService.getContract(registryId);
+    if (!contract) {
+      throw new Error('Contract not found in registry.');
+    }
+
+    const warnings: string[] = [];
+    const normalizedNewHash = options.newWasmHash.toLowerCase();
+    const formatValid = WASM_HASH_REGEX.test(normalizedNewHash);
+    const differsFromCurrent =
+      normalizedNewHash !== contract.current_wasm_hash.toLowerCase();
+
+    const server: DryRunRpcClient = rpcClient ?? (getRpcServer() as unknown as DryRunRpcClient);
+    let uploadedOnChain: boolean | null = null;
+    let wasmReason: string | undefined;
+
+    if (!formatValid) {
+      wasmReason = 'WASM hash must be exactly 64 lowercase hex characters (SHA-256).';
+    } else if (!differsFromCurrent) {
+      wasmReason =
+        'New WASM hash is identical to the currently deployed hash. No upgrade needed.';
+      warnings.push(wasmReason);
+    } else {
+      try {
+        const wasmKey = xdr.LedgerKey.contractCode(
+          new xdr.LedgerKeyContractCode({ hash: Buffer.from(normalizedNewHash, 'hex') })
+        );
+        const ledgerEntries = await server.getLedgerEntries(wasmKey);
+        uploadedOnChain = Array.isArray(ledgerEntries?.entries) && ledgerEntries.entries.length > 0;
+        if (!uploadedOnChain) {
+          wasmReason =
+            'WASM hash not found on the network. Upload the WASM bytecode first via `stellar contract upload`.';
+        }
+      } catch (rpcErr) {
+        uploadedOnChain = null;
+        warnings.push(
+          `Could not verify WASM bytecode on-chain via Soroban RPC: ${
+            rpcErr instanceof Error ? rpcErr.message : String(rpcErr)
+          }`
+        );
+      }
+    }
+
+    const wasmValid = formatValid && differsFromCurrent && uploadedOnChain !== false;
+
+    // Version metadata compatibility check
+    const versionEval = classifyVersionChange(contract.version, options.targetVersion);
+    warnings.push(...versionEval.warnings);
+
+    // Build & simulate upgrade call via Soroban RPC (read-only, never submitted)
+    const networkPassphrase = getNetworkPassphrase();
+    let simulation: UpgradeSimulationResult = {
+      success: false,
+      estimatedFee: '0',
+      estimatedFeeXlm: '0.0000000',
+      cpuInstructions: '0',
+      memoryBytes: '0',
+      latestLedger: 0,
+      transactionData: null,
+      warnings: [],
+      error: null,
+    };
+
+    let sourceAccount: any = null;
+    if (wasmValid) {
+      try {
+        sourceAccount = await server.getAccount(options.initiatedBy);
+        const sorobanContract = new Contract(contract.contract_id);
+        const upgradeOp = sorobanContract.call(
+          'upgrade',
+          xdr.ScVal.scvBytes(Buffer.from(normalizedNewHash, 'hex'))
+        );
+
+        const tx = new TransactionBuilder(sourceAccount, {
+          fee: '1000000',
+          networkPassphrase,
+        })
+          .addOperation(upgradeOp)
+          .setTimeout(30)
+          .build();
+
+        const simResponse = await server.simulateTransaction(tx);
+
+        if (SorobanRpc.Api.isSimulationError(simResponse)) {
+          simulation = {
+            success: false,
+            estimatedFee: '0',
+            estimatedFeeXlm: '0.0000000',
+            cpuInstructions: '0',
+            memoryBytes: '0',
+            latestLedger: simResponse.latestLedger ?? 0,
+            transactionData: null,
+            warnings: [],
+            error: simResponse.error,
+          };
+        } else {
+          const minFee = simResponse.minResourceFee ?? '0';
+          const txDataXdr: string | null = (() => {
+            try {
+              return simResponse.transactionData?.build?.().toXDR('base64') ?? null;
+            } catch {
+              return null;
+            }
+          })();
+          const simWarnings: string[] = [];
+          if (SorobanRpc.Api.isSimulationRestore(simResponse)) {
+            const msg = 'Ledger entry restoration required before upgrade.';
+            simWarnings.push(msg);
+            warnings.push(msg);
+          }
+
+          simulation = {
+            success: true,
+            estimatedFee: minFee,
+            estimatedFeeXlm: stroopsToXlm(minFee),
+            cpuInstructions: simResponse.cost?.cpuInsns ?? '0',
+            memoryBytes: simResponse.cost?.memBytes ?? '0',
+            latestLedger: simResponse.latestLedger ?? 0,
+            transactionData: txDataXdr,
+            warnings: simWarnings,
+            error: null,
+          };
+        }
+      } catch (err) {
+        simulation = {
+          ...simulation,
+          success: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    } else {
+      simulation.error = wasmReason ?? 'WASM validation failed.';
+    }
+
+    // Probe migration entrypoints (read-only simulation, never submitted)
+    const entrypointsToCheck =
+      options.migrationEntrypoints && options.migrationEntrypoints.length > 0
+        ? options.migrationEntrypoints
+        : versionEval.changeType === 'major'
+          ? ['migrate']
+          : [];
+
+    const migrationEntrypoints: DryRunMigrationEntrypointResult[] = [];
+    for (const entrypoint of entrypointsToCheck) {
+      if (!sourceAccount) {
+        migrationEntrypoints.push({
+          name: entrypoint,
+          status: 'skipped',
+          error: 'Source account unavailable for entrypoint simulation.',
+        });
+        warnings.push(`Migration entrypoint "${entrypoint}" could not be probed (source account unavailable).`);
+        continue;
+      }
+
+      try {
+        const sorobanContract = new Contract(contract.contract_id);
+        const probeTx = new TransactionBuilder(sourceAccount, {
+          fee: '1000000',
+          networkPassphrase,
+        })
+          .addOperation(sorobanContract.call(entrypoint))
+          .setTimeout(30)
+          .build();
+
+        const probeResponse = await server.simulateTransaction(probeTx);
+        if (SorobanRpc.Api.isSimulationError(probeResponse)) {
+          migrationEntrypoints.push({
+            name: entrypoint,
+            status: 'missing_or_failed',
+            error: probeResponse.error,
+          });
+          warnings.push(
+            `Migration entrypoint "${entrypoint}" failed simulation: ${probeResponse.error}`
+          );
+        } else {
+          migrationEntrypoints.push({
+            name: entrypoint,
+            status: 'verified',
+          });
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        migrationEntrypoints.push({
+          name: entrypoint,
+          status: 'missing_or_failed',
+          error: errMsg,
+        });
+        warnings.push(`Migration entrypoint "${entrypoint}" probe failed: ${errMsg}`);
+      }
+    }
+
+    const allMigrationsVerified = migrationEntrypoints.every((m) => m.status === 'verified');
+    const compatible =
+      wasmValid &&
+      simulation.success &&
+      versionEval.changeType !== 'downgrade' &&
+      allMigrationsVerified;
+
+    return {
+      dryRun: true,
+      stateChanged: false,
+      compatible,
+      contract: {
+        id: contract.id,
+        name: contract.name,
+        contractId: contract.contract_id,
+        network: contract.network,
+        currentVersion: contract.version,
+        targetVersion: options.targetVersion ?? null,
+      },
+      wasmValidation: {
+        valid: wasmValid,
+        formatValid,
+        differsFromCurrent,
+        uploadedOnChain,
+        currentWasmHash: contract.current_wasm_hash,
+        newWasmHash: normalizedNewHash,
+        ...(wasmReason ? { reason: wasmReason } : {}),
+      },
+      versionCheck: {
+        currentVersion: contract.version,
+        targetVersion: options.targetVersion ?? null,
+        changeType: versionEval.changeType,
+      },
+      migrationEntrypoints,
+      simulation,
+      warnings,
+    };
   }
 
   // -------------------------------------------------------------------------

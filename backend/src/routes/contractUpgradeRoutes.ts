@@ -90,6 +90,44 @@ router.post(
 
 /**
  * @swagger
+ * /api/v1/contracts/{registryId}/simulate:
+ *   post:
+ *     summary: Read-only dry-run simulation validating WASM hash, version metadata, and migration entrypoints without state changes
+ *     tags: [Contract Upgrades]
+ *     parameters:
+ *       - in: path
+ *         name: registryId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               newWasmHash:
+ *                 type: string
+ *               initiatedBy:
+ *                 type: string
+ *               targetVersion:
+ *                 type: string
+ *               migrationEntrypoints:
+ *                 type: array
+ *                 items:
+ *                   type: string
+ *     responses:
+ *       200:
+ *         description: Dry-run simulation result with compatibility warnings
+ */
+router.post(
+  '/:registryId/simulate',
+  (req, res) => void ContractUpgradeController.dryRunSimulate(req, res)
+);
+
+/**
+ * @swagger
  * /api/v1/contracts/{registryId}/simulate-upgrade:
  *   post:
  *     summary: Pre-flights the upgrade via Soroban RPC
