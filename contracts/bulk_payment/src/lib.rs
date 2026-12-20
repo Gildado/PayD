@@ -631,6 +631,14 @@ impl BulkPaymentContract {
         String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
     }
 
+    /// Returns the current admin address.
+    pub fn get_admin(env: Env) -> Result<Address, ContractError> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)
+    }
+
     // ── Initialization ────────────────────────────────────────────────────
 
     /// Initializes the contract with an admin and default maintenance settings.

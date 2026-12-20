@@ -201,6 +201,14 @@ impl CrossAssetPaymentContract {
         String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
     }
 
+    /// Returns the current admin address.
+    pub fn get_admin(env: Env) -> Result<Address, CrossAssetPaymentError> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(CrossAssetPaymentError::NotInitialized)
+    }
+
     /// Initializes the contract with an admin and resets the payment counter.
     pub fn init(env: Env, admin: Address) -> Result<(), CrossAssetPaymentError> {
         if env.storage().persistent().has(&DataKey::Admin) {

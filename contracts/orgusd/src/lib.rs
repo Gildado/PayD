@@ -354,6 +354,14 @@ impl OrgUsdContract {
         soroban_sdk::String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
     }
 
+    /// Returns the current admin address.
+    pub fn get_admin(env: Env) -> Result<Address, OrgUsdError> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(OrgUsdError::NotInitialized)
+    }
+
     /// Returns SEP-0001 metadata expected for the ORGUSD asset.
     ///
     /// These values must stay synchronized with `backend/.well-known/stellar.toml`
