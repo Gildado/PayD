@@ -1,4 +1,4 @@
-import { getStellarServer, getSorobanServer, getActiveNetworkConfig } from './client.js';
+import { getActiveNetworkConfig, getSorobanServer, getStellarServer } from './client.js';
 
 export interface ConnectionTestResult {
   connected: boolean;
@@ -19,6 +19,24 @@ export interface SorobanConnectionTestResult {
   error?: string;
 }
 
+function formatError(err: unknown): string {
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message;
+  }
+  return 'Connection failed';
+}
+
+function parseLedgerSequence(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
 /**
  * Performs a basic connectivity check against the configured Horizon
  * server by fetching fee stats. Returns network info and latency on
@@ -27,26 +45,27 @@ export interface SorobanConnectionTestResult {
 export async function testConnection(): Promise<ConnectionTestResult> {
   const config = getActiveNetworkConfig();
   const server = getStellarServer();
-  const start = Date.now();
+  const start = performance.now();
 
   try {
     const feeStats = await server.feeStats();
-    const latencyMs = Date.now() - start;
+    const latencyMs = Math.max(0, Math.round(performance.now() - start));
+    const ledgerSequence = parseLedgerSequence(feeStats.last_ledger);
 
     return {
       connected: true,
       network: config.network,
       horizonUrl: config.horizonUrl,
       latencyMs,
-      ledgerSequence: Number(feeStats.last_ledger),
+      ...(ledgerSequence !== undefined ? { ledgerSequence } : {}),
     };
   } catch (err) {
     return {
       connected: false,
       network: config.network,
       horizonUrl: config.horizonUrl,
-      latencyMs: Date.now() - start,
-      error: err instanceof Error ? err.message : 'Connection failed',
+      latencyMs: Math.max(0, Math.round(performance.now() - start)),
+      error: formatError(err),
     };
   }
 }
@@ -59,9 +78,10 @@ export async function testConnection(): Promise<ConnectionTestResult> {
  */
 export async function testSorobanConnection(): Promise<SorobanConnectionTestResult> {
   const config = getActiveNetworkConfig();
+  const rpcUrl = config.sorobanRpcUrl ?? '';
   const server = getSorobanServer();
 
-  if (!server) {
+  if (!server || !rpcUrl) {
     return {
       configured: false,
       connected: false,
@@ -71,27 +91,34 @@ export async function testSorobanConnection(): Promise<SorobanConnectionTestResu
     };
   }
 
-  const start = Date.now();
+  const start = performance.now();
   try {
     const health = await server.getHealth();
-    const latencyMs = Date.now() - start;
+    const latencyMs = Math.max(0, Math.round(performance.now() - start));
+    const healthy = health.status === 'healthy';
+    const rawLatestLedger =
+      typeof health === 'object' && health !== null && 'latestLedger' in health
+        ? (health as { latestLedger?: unknown }).latestLedger
+        : undefined;
+    const latestLedger = parseLedgerSequence(rawLatestLedger);
 
     return {
       configured: true,
-      connected: health.status === 'healthy',
+      connected: healthy,
       network: config.network,
-      rpcUrl: config.sorobanRpcUrl,
+      rpcUrl,
       latencyMs,
-      latestLedger: (health as unknown as { latestLedger?: number }).latestLedger,
+      ...(latestLedger !== undefined ? { latestLedger } : {}),
+      ...(!healthy ? { error: `RPC health status: ${String(health.status)}` } : {}),
     };
   } catch (err) {
     return {
       configured: true,
       connected: false,
       network: config.network,
-      rpcUrl: config.sorobanRpcUrl,
-      latencyMs: Date.now() - start,
-      error: err instanceof Error ? err.message : 'Connection failed',
+      rpcUrl,
+      latencyMs: Math.max(0, Math.round(performance.now() - start)),
+      error: formatError(err),
     };
   }
 }
