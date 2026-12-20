@@ -136,7 +136,12 @@ export const payrollWorker = new Worker<PayrollJobData>(
       // Update status to 'processing' and notify connected clients via WebSocket
       // This allows real-time UI updates in the employer dashboard
       await PayrollBonusService.updatePayrollRunStatus(payrollRunId, 'processing');
-      emitBulkUpdate(batchId, 'processing', { progress: 0 });
+      emitBulkUpdate(
+        batchId,
+        'processing',
+        { progress: 0 },
+        payroll_run.organization_id
+      );
 
       // ========================================
       // PHASE 2: PREFLIGHT CHECKS
@@ -202,10 +207,15 @@ export const payrollWorker = new Worker<PayrollJobData>(
           );
 
           // Emit failure event to connected clients
-          emitBulkUpdate(batchId, 'failed', {
-            error: 'Insufficient ORGUSD balance. Payroll aborted before execution.',
-            shortfallReport,
-          });
+          emitBulkUpdate(
+            batchId,
+            'failed',
+            {
+              error: 'Insufficient ORGUSD balance. Payroll aborted before execution.',
+              shortfallReport,
+            },
+            payroll_run.organization_id
+          );
 
           throw new Error(
             `Insufficient ORGUSD balance for payroll run ${payrollRunId}. ` +
@@ -398,12 +408,17 @@ export const payrollWorker = new Worker<PayrollJobData>(
           // Emit real-time progress update via WebSocket
           // This updates the UI progress bar in the employer dashboard
           const progress = Math.round((completedCount / totalItems) * 100);
-          emitBulkUpdate(batchId, 'processing', {
-            progress,
-            completedCount,
-            totalItems,
-            lastTxHash: result.hash,
-          });
+          emitBulkUpdate(
+            batchId,
+            'processing',
+            {
+              progress,
+              completedCount,
+              totalItems,
+              lastTxHash: result.hash,
+            },
+            payroll_run.organization_id
+          );
         } catch (chunkError: any) {
           // ========================================
           // CHUNK-LEVEL ERROR HANDLING
@@ -442,7 +457,12 @@ export const payrollWorker = new Worker<PayrollJobData>(
 
       // Mark payroll run as completed
       await PayrollBonusService.updatePayrollRunStatus(payrollRunId, 'completed');
-      emitBulkUpdate(batchId, 'completed', { progress: 100, completedCount: totalItems });
+      emitBulkUpdate(
+        batchId,
+        'completed',
+        { progress: 100, completedCount: totalItems },
+        payroll_run.organization_id
+      );
 
       // Dispatch completion webhook to external systems
       // This allows integration with accounting software, HR systems, etc.
@@ -479,9 +499,14 @@ export const payrollWorker = new Worker<PayrollJobData>(
       const summary = await PayrollBonusService.getPayrollRunSummary(payrollRunId);
       if (summary) {
         // Emit failure event to connected clients
-        emitBulkUpdate(summary.payroll_run.batch_id, 'failed', {
-          error: error.message,
-        });
+        emitBulkUpdate(
+          summary.payroll_run.batch_id,
+          'failed',
+          {
+            error: error.message,
+          },
+          summary.payroll_run.organization_id
+        );
 
         // Dispatch failure webhook for external monitoring/alerting
         void webhookNotificationService.dispatch(

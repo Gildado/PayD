@@ -76,11 +76,18 @@ export class TransactionAuditService {
 
     const record: AuditRecord = result.rows[0];
 
-    // Notify any WebSocket subscribers watching this transaction hash.
-    emitTransactionUpdate(record.tx_hash, record.successful ? 'confirmed' : 'failed', {
-      ledger: record.ledger_sequence,
-      sourceAccount: record.source_account,
-    });
+    // Notify any WebSocket subscribers watching this transaction hash within the owning org.
+    const organizationId =
+      typeof metadata?.organizationId === 'number' ? metadata.organizationId : undefined;
+    emitTransactionUpdate(
+      record.tx_hash,
+      record.successful ? 'confirmed' : 'failed',
+      {
+        ledger: record.ledger_sequence,
+        sourceAccount: record.source_account,
+      },
+      organizationId
+    );
 
     return record;
   }
