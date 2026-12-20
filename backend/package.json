@@ -22,6 +22,8 @@
     "audit:ci": "npm audit --omit=dev --audit-level=high",
     "db:migrate:audit": "tsx scripts/audit-migrations.ts",
     "db:audit-multi-tenant": "tsx scripts/audit-multi-tenant.ts",
+    "audit:routes": "tsx scripts/audit-route-auth.ts",
+    "audit:routes:strict": "tsx scripts/audit-route-auth.ts --strict",
     "test:unit": "jest --config jest.unit.config.cjs",
     "db:migrate:lint": "tsx scripts/lint-migrations.ts",
     "db:schema-doc": "tsx scripts/schema-doc.ts",

@@ -1,0 +1,40 @@
+name: Route Auth Audit
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "backend/src/app.ts"
+      - "backend/src/routes/**"
+      - "backend/src/utils/routeAuthAudit.ts"
+      - "backend/scripts/audit-route-auth.ts"
+      - "backend/scripts/route-auth-baseline.json"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "backend/src/app.ts"
+      - "backend/src/routes/**"
+      - "backend/src/utils/routeAuthAudit.ts"
+      - "backend/scripts/audit-route-auth.ts"
+      - "backend/scripts/route-auth-baseline.json"
+
+jobs:
+  route-auth-audit:
+    name: Audit Express Routes for Auth or @public Annotation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        run: npm ci
+      - name: Run route-auth audit
+        run: npm run audit:routes
+      - name: Run route-auth audit unit tests
+        run: npm run test:unit -- src/utils/__tests__/routeAuthAudit.unit.test.ts

@@ -5,6 +5,7 @@ import { register } from '../utils/metrics.js';
 const router = Router();
 
 /**
+ * @public Prometheus metrics scrape endpoint (optionally guarded by METRICS_TOKEN)
  * GET /metrics
  * Exposes Prometheus-format metrics for scraping by Prometheus / Grafana.
  * Restrict to internal network in production (e.g. via nginx allow/deny or

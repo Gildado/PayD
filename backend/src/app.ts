@@ -20,6 +20,7 @@ import metricsRoutes from './routes/metricsRoutes.js';
 import { responseSizeBytes } from './utils/metrics.js';
 import { buildRequestMetricLabels } from './utils/metricLabels.js';
 import { inFlightRequestMiddleware } from './utils/lifecycle.js';
+import { publicRoute } from './utils/routeAuthAudit.js';
 import { securityHeadersMiddleware } from './middlewares/securityHeadersMiddleware.js';
 import { bodySizeLimitErrorHandler } from './middlewares/bodySizeLimitMiddleware.js';
 
@@ -152,8 +153,8 @@ app.use('/metrics', metricsRoutes);
 
 // ─── Static / Spec ────────────────────────────────────────────────────────────
 
-// Serve stellar.toml for SEP-0001
-app.get('/.well-known/stellar.toml', (_req, res) => {
+// @public SEP-0001 Stellar TOML discovery file
+app.get('/.well-known/stellar.toml', publicRoute('SEP-0001 stellar.toml'), (_req, res) => {
   res.setHeader('Content-Type', 'text/plain');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.sendFile(path.join(__appDirname, '../.well-known/stellar.toml'));
@@ -161,10 +162,12 @@ app.get('/.well-known/stellar.toml', (_req, res) => {
 
 // Swagger UI
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
-app.get('/api/openapi.json', (_req, res) => {
+// @public OpenAPI specification
+app.get('/api/openapi.json', publicRoute('OpenAPI specification'), (_req, res) => {
   res.json(swaggerSpec);
 });
-app.get('/api/v1/openapi.json', (_req, res) => {
+// @public OpenAPI v1 specification
+app.get('/api/v1/openapi.json', publicRoute('OpenAPI v1 specification'), (_req, res) => {
   res.json(swaggerSpec);
 });
 
@@ -178,8 +181,8 @@ app.use(apiVersionMiddleware);
 // appropriate rate-limit tier so requests are not double-counted.
 app.use('/api/v1', v1Routes);
 
-// API root — discovery endpoint
-app.get('/api', (_req, res) => {
+// @public API root discovery endpoint
+app.get('/api', publicRoute('API discovery root'), (_req, res) => {
   res.json({
     name: 'PayD API',
     currentVersion: 'v1',
@@ -210,17 +213,26 @@ app.use('/api/stellar-throttling', apiRateLimit(), stellarThrottlingRoutes);
 app.use('/api/v1/scaling', apiRateLimit(), scalingRoutes);
 
 // Health check endpoints
-app.get('/api/v1/health', HealthController.getHealthStatus);
-app.get('/api/health', HealthController.getHealthStatus);
-app.get('/health', HealthController.getHealthStatus);
+// @public health check
+app.get('/api/v1/health', publicRoute('health check'), HealthController.getHealthStatus);
+// @public health check
+app.get('/api/health', publicRoute('health check'), HealthController.getHealthStatus);
+// @public health check
+app.get('/health', publicRoute('health check'), HealthController.getHealthStatus);
 
 // Kubernetes-style probes
-app.get('/api/v1/health/live', HealthController.getLiveness);
-app.get('/api/v1/health/ready', HealthController.getReadiness);
-app.get('/health/live', HealthController.getLiveness);
-app.get('/health/ready', HealthController.getReadiness);
-app.get('/healthz', HealthController.getLiveness);
-app.get('/readyz', HealthController.getReadiness);
+// @public Kubernetes liveness probe
+app.get('/api/v1/health/live', publicRoute('liveness probe'), HealthController.getLiveness);
+// @public Kubernetes readiness probe
+app.get('/api/v1/health/ready', publicRoute('readiness probe'), HealthController.getReadiness);
+// @public Kubernetes liveness probe
+app.get('/health/live', publicRoute('liveness probe'), HealthController.getLiveness);
+// @public Kubernetes readiness probe
+app.get('/health/ready', publicRoute('readiness probe'), HealthController.getReadiness);
+// @public Kubernetes liveness probe
+app.get('/healthz', publicRoute('liveness probe'), HealthController.getLiveness);
+// @public Kubernetes readiness probe
+app.get('/readyz', publicRoute('readiness probe'), HealthController.getReadiness);
 
 // ─── 404 ─────────────────────────────────────────────────────────────────────
 app.use((req, res) => {

@@ -6,17 +6,23 @@ import { SocialAuthController } from '../controllers/socialAuthController.js';
 import { authRateLimit } from '../middlewares/rateLimitMiddleware.js';
 import { credentialStuffingProtection, recordFailedLoginAttempt, clearFailedLoginAttempts } from '../middlewares/credentialStuffingMiddleware.js';
 import { authenticateJWT } from '../middlewares/auth.js';
+import { publicRoute } from '../utils/routeAuthAudit.js';
 import { validate } from '../middlewares/validate.js';
 import { registerSchema, loginSchema, refreshSchema } from '../schemas/routeSchemas.js';
 
 const router = Router();
 
-router.post('/register', authRateLimit(), validate(registerSchema), AuthController.register);
-router.get('/verify-email', authRateLimit(), AuthController.verifyEmail);
-router.post('/resend-verification', authRateLimit(), AuthController.resendVerification);
+// @public user registration
+router.post('/register', publicRoute('registration'), authRateLimit(), validate(registerSchema), AuthController.register);
+// @public email verification link
+router.get('/verify-email', publicRoute('email verification'), authRateLimit(), AuthController.verifyEmail);
+// @public resend email verification
+router.post('/resend-verification', publicRoute('resend email verification'), authRateLimit(), AuthController.resendVerification);
 
+// @public wallet / credential login
 router.post(
   '/login',
+  publicRoute('login'),
   authRateLimit(),
   credentialStuffingProtection({
     maxFailedAttempts: parseInt(process.env.MAX_FAILED_LOGIN_ATTEMPTS || '5', 10),
@@ -27,12 +33,17 @@ router.post(
   validate(loginSchema),
   AuthController.login
 );
-router.post('/refresh', authRateLimit(), validate(refreshSchema), AuthController.refresh);
-router.post('/logout', AuthController.logout);
+// @public token refresh using refresh token in body
+router.post('/refresh', publicRoute('refresh token exchange'), authRateLimit(), validate(refreshSchema), AuthController.refresh);
+// @public logout revoking refresh token
+router.post('/logout', publicRoute('logout'), AuthController.logout);
 
-router.post('/2fa/setup', authRateLimit(), AuthController.setup2fa);
-router.post('/2fa/verify', authRateLimit(), AuthController.verify2fa);
-router.post('/2fa/disable', authRateLimit(), AuthController.disable2fa);
+// @public 2FA setup flow
+router.post('/2fa/setup', publicRoute('2fa setup'), authRateLimit(), AuthController.setup2fa);
+// @public 2FA login verification step
+router.post('/2fa/verify', publicRoute('2fa verify'), authRateLimit(), AuthController.verify2fa);
+// @public 2FA disable flow
+router.post('/2fa/disable', publicRoute('2fa disable'), authRateLimit(), AuthController.disable2fa);
 
 // Admin account unlock
 router.post('/admin/unlock', authRateLimit(), authenticateJWT, AuthController.adminUnlockAccount);
