@@ -1,6 +1,11 @@
 import { Request, Response } from 'express';
 import { PayrollBonusService } from '../services/payrollBonusService.js';
 import { PayrollAuditService } from '../services/payrollAuditService.js';
+import {
+  bonusApprovalService,
+  BonusApprovalError,
+  BonusApprovalSettings,
+} from '../services/bonusApprovalService.js';
 import logger from '../utils/logger.js';
 
 export class PayrollBonusController {
@@ -105,13 +110,28 @@ export class PayrollBonusController {
 
   static async addBonusItem(req: Request, res: Response): Promise<void> {
     try {
-      const { payrollRunId, employeeId, amount, description, metadata } = req.body;
+      const {
+        payrollRunId,
+        employeeId,
+        amount,
+        description,
+        metadata,
+        bonusType,
+        bonus_type,
+        performanceScore,
+        performance_score,
+      } = req.body;
       const organizationId = req.user?.organizationId;
 
       if (!payrollRunId || !employeeId || !amount) {
         res.status(400).json({
           error: 'Missing required fields: payrollRunId, employeeId, amount',
         });
+        return;
+      }
+
+      if (!organizationId) {
+        res.status(400).json({ error: 'User must belong to an organization' });
         return;
       }
 
@@ -122,17 +142,20 @@ export class PayrollBonusController {
         return;
       }
 
-      const item = await PayrollBonusService.addBonusItem({
-        payroll_run_id: payrollRunId,
-        employee_id: employeeId,
-        amount,
-        description,
-        metadata,
-      });
+      const { item, approvalStatus, settings, notifications } =
+        await bonusApprovalService.submitBonusItem(organizationId, {
+          payroll_run_id: payrollRunId,
+          employee_id: employeeId,
+          amount,
+          description,
+          metadata,
+          bonus_type: bonusType ?? bonus_type,
+          performance_score: performanceScore ?? performance_score,
+        });
 
       // Log audit entry for bonus item addition
       await PayrollAuditService.logItemAdded(
-        organizationId!,
+        organizationId,
         payrollRunId,
         item.id,
         employeeId,
@@ -145,14 +168,23 @@ export class PayrollBonusController {
           itemType: 'bonus',
           description,
           payoutMetadata: metadata,
+          approvalStatus,
+          approvalThreshold: settings.threshold,
         }
       );
 
       res.status(201).json({
         success: true,
         data: item,
+        approvalStatus,
+        approvalRequired: approvalStatus === 'pending_approval',
+        notificationsSent: notifications.filter((notification) => notification.success).length,
       });
     } catch (error) {
+      if (error instanceof BonusApprovalError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
       logger.error('Failed to add bonus item', error);
       res.status(500).json({
         error: 'Failed to add bonus item',
@@ -170,6 +202,11 @@ export class PayrollBonusController {
         res.status(400).json({
           error: 'Missing required fields: payrollRunId, items (array)',
         });
+        return;
+      }
+
+      if (!organizationId) {
+        res.status(400).json({ error: 'User must belong to an organization' });
         return;
       }
 
@@ -194,12 +231,16 @@ export class PayrollBonusController {
         amount: item.amount,
         description: item.description,
         metadata: item.metadata,
+        bonus_type: item.bonusType ?? item.bonus_type,
+        performance_score: item.performanceScore ?? item.performance_score,
       }));
 
-      const insertedItems = await PayrollBonusService.addBatchBonusItems(
-        payrollRunId,
-        formattedItems
-      );
+      const { items: insertedItems, settings, pendingCount, notifications } =
+        await bonusApprovalService.submitBatchBonusItems(
+          organizationId,
+          payrollRunId,
+          formattedItems
+        );
 
       // Log audit entries for each bonus item
       for (let i = 0; i < insertedItems.length; i++) {
@@ -207,7 +248,7 @@ export class PayrollBonusController {
         const originalItem = items[i]!;
 
         await PayrollAuditService.logItemAdded(
-          organizationId!,
+          organizationId,
           payrollRunId,
           item.id,
           item.employee_id,
@@ -220,6 +261,8 @@ export class PayrollBonusController {
             itemType: 'bonus',
             description: originalItem.description,
             payoutMetadata: originalItem.metadata,
+            approvalStatus: item.approval_status,
+            approvalThreshold: settings.threshold,
           }
         );
       }
@@ -228,8 +271,14 @@ export class PayrollBonusController {
         success: true,
         data: insertedItems,
         count: insertedItems.length,
+        pendingApprovalCount: pendingCount,
+        notificationsSent: notifications.filter((notification) => notification.success).length,
       });
     } catch (error) {
+      if (error instanceof BonusApprovalError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
       logger.error('Failed to add batch bonus items', error);
       res.status(500).json({
         error: 'Failed to add batch bonus items',
@@ -456,6 +505,185 @@ export class PayrollBonusController {
       logger.error('Failed to get bonus history', error);
       res.status(500).json({
         error: 'Failed to get bonus history',
+        message: (error as Error).message,
+      });
+    }
+  }
+
+  static async getApprovalSettings(req: Request, res: Response): Promise<void> {
+    try {
+      const organizationId = req.user?.organizationId;
+      if (!organizationId) {
+        res.status(400).json({ error: 'User must belong to an organization' });
+        return;
+      }
+
+      const settings = await bonusApprovalService.getSettings(organizationId);
+      res.json({ success: true, data: settings });
+    } catch (error) {
+      logger.error('Failed to get bonus approval settings', error);
+      res.status(500).json({
+        error: 'Failed to get bonus approval settings',
+        message: (error as Error).message,
+      });
+    }
+  }
+
+  static async updateApprovalSettings(req: Request, res: Response): Promise<void> {
+    try {
+      const organizationId = req.user?.organizationId;
+      if (!organizationId) {
+        res.status(400).json({ error: 'User must belong to an organization' });
+        return;
+      }
+
+      const { enabled, threshold, approverEmails } = req.body ?? {};
+      const updates: Partial<BonusApprovalSettings> = {};
+
+      if (enabled !== undefined) updates.enabled = enabled;
+      if (threshold !== undefined) {
+        if (threshold !== null && typeof threshold === 'string') {
+          // Treat blank string as an explicit clear.
+          updates.threshold = threshold.trim() === '' ? null : threshold.trim();
+        } else {
+          updates.threshold = threshold;
+        }
+      }
+      if (approverEmails !== undefined) updates.approverEmails = approverEmails;
+
+      const settings = await bonusApprovalService.updateSettings(organizationId, updates);
+      res.json({ success: true, data: settings });
+    } catch (error) {
+      if (error instanceof BonusApprovalError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      logger.error('Failed to update bonus approval settings', error);
+      res.status(500).json({
+        error: 'Failed to update bonus approval settings',
+        message: (error as Error).message,
+      });
+    }
+  }
+
+  static async listPendingApprovals(req: Request, res: Response): Promise<void> {
+    try {
+      const organizationId = req.user?.organizationId;
+      if (!organizationId) {
+        res.status(400).json({ error: 'User must belong to an organization' });
+        return;
+      }
+
+      const page = Number.parseInt(req.query.page as string, 10) || 1;
+      const limit = Number.parseInt(req.query.limit as string, 10) || 20;
+      const result = await bonusApprovalService.getPendingApprovals(
+        organizationId,
+        page,
+        limit
+      );
+
+      res.json({ success: true, data: result });
+    } catch (error) {
+      if (error instanceof BonusApprovalError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      logger.error('Failed to list pending bonus approvals', error);
+      res.status(500).json({
+        error: 'Failed to list pending bonus approvals',
+        message: (error as Error).message,
+      });
+    }
+  }
+
+  static async approveBonusItem(req: Request, res: Response): Promise<void> {
+    try {
+      const organizationId = req.user?.organizationId;
+      if (!organizationId) {
+        res.status(400).json({ error: 'User must belong to an organization' });
+        return;
+      }
+
+      const itemId = Number.parseInt(req.params.itemId as string, 10);
+      if (!Number.isInteger(itemId) || itemId <= 0) {
+        res.status(400).json({ error: 'Invalid payroll item id' });
+        return;
+      }
+
+      const result = await bonusApprovalService.approveItem(
+        organizationId,
+        itemId,
+        {
+          type: 'user',
+          id: req.user?.id?.toString(),
+          email: req.user?.email,
+        },
+        { ipAddress: req.ip, userAgent: req.get('user-agent') }
+      );
+
+      res.json({
+        success: true,
+        data: result.item,
+        auditLogId: result.auditLog?.id,
+      });
+    } catch (error) {
+      if (error instanceof BonusApprovalError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      logger.error('Failed to approve bonus item', error);
+      res.status(500).json({
+        error: 'Failed to approve bonus item',
+        message: (error as Error).message,
+      });
+    }
+  }
+
+  static async rejectBonusItem(req: Request, res: Response): Promise<void> {
+    try {
+      const organizationId = req.user?.organizationId;
+      if (!organizationId) {
+        res.status(400).json({ error: 'User must belong to an organization' });
+        return;
+      }
+
+      const itemId = Number.parseInt(req.params.itemId as string, 10);
+      if (!Number.isInteger(itemId) || itemId <= 0) {
+        res.status(400).json({ error: 'Invalid payroll item id' });
+        return;
+      }
+
+      const { reason } = req.body ?? {};
+      if (typeof reason !== 'string' || reason.trim() === '') {
+        res.status(400).json({ error: 'Rejection reason is required' });
+        return;
+      }
+
+      const result = await bonusApprovalService.rejectItem(
+        organizationId,
+        itemId,
+        {
+          type: 'user',
+          id: req.user?.id?.toString(),
+          email: req.user?.email,
+        },
+        reason,
+        { ipAddress: req.ip, userAgent: req.get('user-agent') }
+      );
+
+      res.json({
+        success: true,
+        data: result.item,
+        auditLogId: result.auditLog?.id,
+      });
+    } catch (error) {
+      if (error instanceof BonusApprovalError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      logger.error('Failed to reject bonus item', error);
+      res.status(500).json({
+        error: 'Failed to reject bonus item',
         message: (error as Error).message,
       });
     }

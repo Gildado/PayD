@@ -102,6 +102,7 @@ router.patch('/runs/:id/status', PayrollBonusController.updatePayrollRunStatus);
 import { PayrollQueueService } from '../services/payrollQueueService.js';
 import { PayrollBonusService } from '../services/payrollBonusService.js';
 import { PayrollAuditService } from '../services/payrollAuditService.js';
+import { bonusApprovalService } from '../services/bonusApprovalService.js';
 import logger from '../utils/logger.js';
 
 router.post('/runs/:id/execute', async (req, res) => {
@@ -121,6 +122,17 @@ router.post('/runs/:id/execute', async (req, res) => {
 
     if (run.status === 'processing' || run.status === 'completed') {
       return res.status(400).json({ error: `Cannot execute run in status ${run.status}` });
+    }
+
+    // Block execution until every large bonus in the run has been approved
+    const pendingApprovalCount = await bonusApprovalService.countPendingApprovalsForRun(
+      parseInt(id, 10)
+    );
+    if (pendingApprovalCount > 0) {
+      return res.status(409).json({
+        error: `Cannot execute payroll run with ${pendingApprovalCount} bonus item(s) pending approval`,
+        pendingApprovalCount,
+      });
     }
 
     // Add to queue
@@ -271,6 +283,120 @@ router.get('/bonuses/by-type/:bonusType', PayrollBonusController.listBonusesByTy
  *         description: Invalid minScore
  */
 router.get('/bonuses/performance', PayrollBonusController.getPerformanceBonuses);
+
+/**
+ * @swagger
+ * /api/v1/payroll-bonus/approval-settings:
+ *   get:
+ *     summary: Get the organization's bonus approval threshold settings
+ *     tags: [Payroll Bonus]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Success
+ *   put:
+ *     summary: Update the organization's bonus approval threshold settings
+ *     tags: [Payroll Bonus]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Success
+ *       400:
+ *         description: Invalid settings
+ */
+router.get(
+  '/approval-settings',
+  authenticateJWT,
+  authorizeRoles('EMPLOYER'),
+  PayrollBonusController.getApprovalSettings
+);
+router.put(
+  '/approval-settings',
+  authenticateJWT,
+  authorizeRoles('EMPLOYER'),
+  PayrollBonusController.updateApprovalSettings
+);
+
+/**
+ * @swagger
+ * /api/v1/payroll-bonus/approvals/pending:
+ *   get:
+ *     summary: List bonus items awaiting approval for the organization
+ *     tags: [Payroll Bonus]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Success
+ */
+router.get(
+  '/approvals/pending',
+  authenticateJWT,
+  authorizeRoles('EMPLOYER'),
+  PayrollBonusController.listPendingApprovals
+);
+
+/**
+ * @swagger
+ * /api/v1/payroll-bonus/items/{itemId}/approve:
+ *   post:
+ *     summary: Approve a pending bonus item
+ *     tags: [Payroll Bonus]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: itemId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Bonus approved
+ *       404:
+ *         description: Payroll item not found
+ *       409:
+ *         description: Bonus item is not pending approval
+ */
+router.post(
+  '/items/:itemId/approve',
+  authenticateJWT,
+  authorizeRoles('EMPLOYER'),
+  PayrollBonusController.approveBonusItem
+);
+
+/**
+ * @swagger
+ * /api/v1/payroll-bonus/items/{itemId}/reject:
+ *   post:
+ *     summary: Reject a pending bonus item
+ *     tags: [Payroll Bonus]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: itemId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Bonus rejected
+ *       400:
+ *         description: Rejection reason required
+ *       404:
+ *         description: Payroll item not found
+ *       409:
+ *         description: Bonus item is not pending approval
+ */
+router.post(
+  '/items/:itemId/reject',
+  authenticateJWT,
+  authorizeRoles('EMPLOYER'),
+  PayrollBonusController.rejectBonusItem
+);
 
 /**
  * @swagger

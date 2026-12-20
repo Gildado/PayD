@@ -103,6 +103,22 @@ export const payrollWorker = new Worker<PayrollJobData>(
       const { payroll_run, items } = summary;
       const batchId = payroll_run.batch_id;
 
+      // Defense in depth: never execute a run while any bonus is awaiting
+      // approval, even if execution was queued before a bonus was flagged.
+      const pendingApprovalItems = items.filter(
+        (item) => item.item_type === 'bonus' && item.approval_status === 'pending_approval'
+      );
+      if (pendingApprovalItems.length > 0) {
+        throw new Error(
+          `Payroll run ${payrollRunId} has ${pendingApprovalItems.length} bonus item(s) pending approval`
+        );
+      }
+
+      // Rejected bonuses are excluded from payout.
+      const payableItems = items.filter(
+        (item) => !(item.item_type === 'bonus' && item.approval_status === 'rejected')
+      );
+
       // Update status to 'processing' and notify connected clients via WebSocket
       // This allows real-time UI updates in the employer dashboard
       await PayrollBonusService.updatePayrollRunStatus(payrollRunId, 'processing');
@@ -132,7 +148,7 @@ export const payrollWorker = new Worker<PayrollJobData>(
         }
 
         // Prepare payment summary for balance verification
-        const preflightPayments = items.map((item) => ({
+        const preflightPayments = payableItems.map((item) => ({
           employeeId: String(item.employee_id),
           employeeName:
             `${item.employee_first_name ?? ''} ${item.employee_last_name ?? ''}`.trim() ||
@@ -198,12 +214,12 @@ export const payrollWorker = new Worker<PayrollJobData>(
       // Each chunk becomes a separate transaction on the blockchain
       const chunkSize = 100;
       const itemChunks = [];
-      for (let i = 0; i < items.length; i += chunkSize) {
-        itemChunks.push(items.slice(i, i + chunkSize));
+      for (let i = 0; i < payableItems.length; i += chunkSize) {
+        itemChunks.push(payableItems.slice(i, i + chunkSize));
       }
 
       let completedCount = 0;
-      const totalItems = items.length;
+      const totalItems = payableItems.length;
 
       // Process each chunk sequentially to maintain order and simplify error handling
       for (let i = 0; i < itemChunks.length; i++) {
