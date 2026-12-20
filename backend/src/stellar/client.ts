@@ -5,15 +5,40 @@ let cachedServer: Horizon.Server | null = null;
 let cachedConfig: NetworkConfig | null = null;
 let cachedSorobanServer: rpc.Server | null = null;
 
+function isSameNetwork(a: NetworkConfig | null, b: NetworkConfig): boolean {
+  if (!a) return false;
+  return (
+    a.horizonUrl === b.horizonUrl &&
+    a.sorobanRpcUrl === b.sorobanRpcUrl &&
+    a.networkPassphrase === b.networkPassphrase
+  );
+}
+
+/**
+ * Returns the resolved network configuration (network name, passphrase,
+ * Horizon URL, and optional Soroban RPC URL) for the active environment.
+ */
+export function getActiveNetworkConfig(): NetworkConfig {
+  const resolved = getNetworkConfig();
+  if (!isSameNetwork(cachedConfig, resolved)) {
+    // Drop stale client instances if the environment shifted under us.
+    cachedServer = null;
+    cachedSorobanServer = null;
+    cachedConfig = resolved;
+  }
+  return cachedConfig!;
+}
+
 /**
  * Returns a cached Horizon server instance configured for the active
- * Stellar network. The instance is created once and reused across calls.
+ * Stellar network. The instance is created once per config and reused.
  */
 export function getStellarServer(): Horizon.Server {
+  const config = getActiveNetworkConfig();
   if (!cachedServer) {
-    const config = getNetworkConfig();
-    cachedServer = new Horizon.Server(config.horizonUrl);
-    cachedConfig = config;
+    cachedServer = new Horizon.Server(config.horizonUrl, {
+      allowHttp: config.horizonUrl.startsWith('http://'),
+    });
   }
   return cachedServer;
 }
@@ -25,28 +50,21 @@ export function getStellarServer(): Horizon.Server {
  */
 export function getSorobanServer(): rpc.Server | null {
   const config = getActiveNetworkConfig();
-  if (!config.sorobanRpcUrl) return null;
+  if (!config.sorobanRpcUrl) {
+    cachedSorobanServer = null;
+    return null;
+  }
   if (!cachedSorobanServer) {
-    cachedSorobanServer = new rpc.Server(config.sorobanRpcUrl);
+    cachedSorobanServer = new rpc.Server(config.sorobanRpcUrl, {
+      allowHttp: config.sorobanRpcUrl.startsWith('http://'),
+    });
   }
   return cachedSorobanServer;
 }
 
 /**
- * Returns the resolved network configuration (network name, passphrase,
- * and Horizon URL) for the currently active Stellar environment.
- */
-export function getActiveNetworkConfig(): NetworkConfig {
-  if (!cachedConfig) {
-    cachedConfig = getNetworkConfig();
-  }
-  return cachedConfig;
-}
-
-/**
- * Clears the cached server and config so the next call to
- * `getStellarServer()` or `getActiveNetworkConfig()` re-reads
- * the environment. Useful for tests or runtime network switching.
+ * Clears the cached server and config so the next call re-reads
+ * the environment. Useful for tests or explicit runtime network switching.
  */
 export function resetClient(): void {
   cachedServer = null;
