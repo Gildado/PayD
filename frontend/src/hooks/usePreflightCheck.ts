@@ -13,19 +13,14 @@ export interface PreflightCheckSummary {
   totalFailed: number;
   hasIssues: boolean;
   readyToSubmit: boolean;
+  hasMissingTrustlines: boolean;
+  missingTrustlineCount: number;
 }
 
 export function usePreflightCheck(batch: PreflightCheckEmployee[]) {
-  const queryKey = useMemo(
-    () => [PREFLIGHT_CHECK_KEY, batch] as const,
-    [batch]
-  );
+  const queryKey = useMemo(() => [PREFLIGHT_CHECK_KEY, batch] as const, [batch]);
 
-  const {
-    data,
-    isLoading,
-    refetch,
-  } = useQuery<PreflightCheckResult[], Error>({
+  const { data, isLoading, refetch } = useQuery<PreflightCheckResult[], Error>({
     queryKey,
     queryFn: () => runPreflightChecks(batch),
     enabled: batch.length > 0,
@@ -36,11 +31,17 @@ export function usePreflightCheck(batch: PreflightCheckEmployee[]) {
     const results = data ?? [];
     const totalPassed = results.filter((r) => r.status === 'pass').length;
     const totalFailed = results.filter((r) => r.status === 'fail').length;
+    const missingTrustlines = results.filter((r) =>
+      r.issues.some((i) => i.type === 'no_trustline')
+    ).length;
+
     return {
       totalPassed,
       totalFailed,
       hasIssues: totalFailed > 0,
       readyToSubmit: !isLoading && results.length > 0 && totalFailed === 0,
+      hasMissingTrustlines: missingTrustlines > 0,
+      missingTrustlineCount: missingTrustlines,
     };
   }, [data, isLoading]);
 

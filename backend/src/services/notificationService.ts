@@ -4,13 +4,19 @@ import {
   EmailProviderFactory,
   EmailProviderType,
 } from './email/emailProviderFactory.js';
-import { TemplateRenderer, TemplateData } from './templateRenderer.js';
+import {
+  TemplateRenderer,
+  TemplateData,
+  DigestEventItem,
+  resolveLocale,
+} from './templateRenderer.js';
 import {
   NotificationConfig,
   NotificationConfigService,
 } from './notificationConfigService.js';
 import { NotificationTrackingService } from './notificationTrackingService.js';
 import { PushNotificationService, PushResult } from './pushNotificationService.js';
+import { emailDeliveryTracking } from './emailDeliveryTrackingService.js';
 import logger from '../utils/logger.js';
 import { config } from '../config/env.js';
 
@@ -29,12 +35,35 @@ export interface NotificationResult {
   push: PushResult;
 }
 
+export interface WorkflowNotificationOptions {
+  organizationId: number;
+  employeeId: number;
+  eventKey: string;
+  title: string;
+  message: string;
+  actionUrl?: string;
+}
+
+export interface DigestNotificationOptions {
+  batchId: string;
+  organizationId: number;
+  employeeId: number;
+  category: string;
+  totalEvents: number;
+  eventTypeCounts: Record<string, number>;
+  items: DigestEventItem[];
+  omittedCount?: number;
+  windowStart: string;
+  windowEnd: string;
+  actionUrl?: string;
+}
+
 interface Employee {
   id: number;
   first_name: string;
   last_name: string;
   email: string | null;
-  locale: string;
+  locale: string | null;
 }
 
 interface Organization {
@@ -129,6 +158,190 @@ export class NotificationService {
     }
   }
 
+  async sendWorkflowNotification(options: WorkflowNotificationOptions): Promise<EmailSendResult> {
+    const { organizationId, employeeId, eventKey, title, message, actionUrl } = options;
+
+    try {
+      const employee = await this.getEmployee(employeeId, organizationId);
+      const notificationConfig = await this.configService.getConfig(organizationId);
+
+      if (!notificationConfig.emailEnabled || !employee.email) {
+        logger.info('Workflow email notification skipped', {
+          organizationId,
+          employeeId,
+          eventKey,
+          reason: !notificationConfig.emailEnabled ? 'email-disabled' : 'no-email',
+        });
+        return { success: true, messageId: 'skipped' };
+      }
+
+      // Enforce suppression list before calling email provider (#2033)
+      const suppression = await emailDeliveryTracking.checkSuppression(employee.email);
+      if (suppression.suppressed) {
+        emailDeliveryTracking.recordSuppressedSendBlocked(employee.email, suppression);
+        return {
+          success: false,
+          suppressed: true,
+          error: `Recipient email is suppressed (${suppression.eventType || 'suppressed'})`,
+        };
+      }
+
+      if (!this.emailProvider) {
+        this.emailProvider = this.initializeEmailProvider(notificationConfig.emailProvider);
+      }
+
+      const escapeHtml = (value: string) =>
+        value.replace(/[&<>"']/g, (character) => {
+          const escaped: Record<string, string> = {
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;',
+          };
+          return escaped[character] ?? character;
+        });
+      const safeTitle = escapeHtml(title);
+      const safeMessage = escapeHtml(message);
+      const safeActionUrl = actionUrl ? escapeHtml(actionUrl) : undefined;
+      const html = `<h1>${safeTitle}</h1><p>${safeMessage}</p>${
+        safeActionUrl ? `<p><a href="${safeActionUrl}">View details</a></p>` : ''
+      }`;
+      const result = await this.emailProvider.send({
+        to: employee.email,
+        from: `${notificationConfig.fromName} <${notificationConfig.fromEmail}>`,
+        subject: title,
+        html,
+        text: `${title}\n\n${message}${actionUrl ? `\n\n${actionUrl}` : ''}`,
+      });
+
+      if (!result.success) {
+        logger.warn('Workflow email notification was not accepted', {
+          organizationId,
+          employeeId,
+          eventKey,
+        });
+      }
+      return result;
+    } catch (error) {
+      logger.error('Workflow email notification failed', {
+        organizationId,
+        employeeId,
+        eventKey,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Delivers a batched digest notification via email (HTML + plain-text + locale
+   * selection + suppression enforcement) and optional push summary (#2032, #2033, #2034, #2035).
+   */
+  async sendDigestNotification(
+    options: DigestNotificationOptions
+  ): Promise<NotificationResult> {
+    const {
+      batchId,
+      organizationId,
+      employeeId,
+      category,
+      totalEvents,
+      eventTypeCounts,
+      items,
+      omittedCount,
+      windowStart,
+      windowEnd,
+      actionUrl,
+    } = options;
+
+    const employee = await this.getEmployee(employeeId, organizationId);
+    const organization = await this.getOrganization(organizationId);
+    const notificationConfig = await this.configService.getConfig(organizationId);
+    const locale = resolveLocale(employee.locale, notificationConfig.locale);
+
+    const rendered = this.templateRenderer.renderDigestEmail({
+      recipientName: `${employee.first_name} ${employee.last_name}`.trim(),
+      organizationName: organization.name,
+      category,
+      totalEvents,
+      eventTypeCounts,
+      items,
+      omittedCount,
+      windowStart,
+      windowEnd,
+      actionUrl,
+      locale,
+    });
+
+    let emailResult: EmailSendResult;
+    if (!notificationConfig.emailEnabled) {
+      emailResult = { success: true, messageId: 'disabled' };
+    } else if (!employee.email) {
+      emailResult = { success: true, messageId: 'no-email' };
+    } else {
+      const suppression = await emailDeliveryTracking.checkSuppression(employee.email);
+      if (suppression.suppressed) {
+        emailDeliveryTracking.recordSuppressedSendBlocked(employee.email, suppression);
+        emailResult = {
+          success: false,
+          suppressed: true,
+          error: `Recipient email is suppressed (${suppression.eventType || 'suppressed'})`,
+        };
+      } else {
+        if (!this.emailProvider) {
+          this.emailProvider = this.initializeEmailProvider(notificationConfig.emailProvider);
+        }
+
+        emailResult = await this.emailProvider.send({
+          to: employee.email,
+          from: `${notificationConfig.fromName} <${notificationConfig.fromEmail}>`,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+        });
+      }
+    }
+
+    let pushResult: PushResult;
+    if (!notificationConfig.pushEnabled) {
+      pushResult = { success: true, messageId: 'disabled' };
+    } else {
+      try {
+        pushResult = await this.pushService.send(
+          employee.id,
+          rendered.subject,
+          `${totalEvents} ${category} notification${totalEvents === 1 ? '' : 's'} in your latest digest`,
+          {
+            type: 'digest',
+            batchId,
+            category,
+            totalEvents: String(totalEvents),
+            ...(actionUrl ? { actionUrl } : {}),
+          }
+        );
+      } catch (pushError) {
+        const errMsg = pushError instanceof Error ? pushError.message : 'Unknown error';
+        logger.error('Digest push notification error (isolated)', {
+          batchId,
+          employeeId,
+          organizationId,
+          error: errMsg,
+        });
+        pushResult = {
+          success: true,
+          messageId: 'push-failed-isolated',
+          error: errMsg,
+        };
+      }
+    }
+
+    return {
+      email: emailResult,
+      push: pushResult,
+    };
+  }
+
   private async sendEmail(
     employee: Employee,
     organization: Organization,
@@ -159,6 +372,27 @@ export class NotificationService {
         return { success: true, messageId: 'no-email' };
       }
 
+      // Enforce bounce/complaint suppression list before calling email provider (#2033)
+      const suppression = await emailDeliveryTracking.checkSuppression(employee.email);
+      if (suppression.suppressed) {
+        emailDeliveryTracking.recordSuppressedSendBlocked(employee.email, suppression);
+        const suppressedMessage = `Email address is suppressed (${suppression.eventType || 'suppressed'})`;
+        await this.trackingService.recordEmailFailed(
+          paymentData.transactionId,
+          employee.id,
+          organization.id,
+          suppressedMessage
+        );
+        return {
+          success: false,
+          suppressed: true,
+          error: suppressedMessage,
+        };
+      }
+
+      // Resolve recipient locale with fallback to org locale and centralized default (#2034)
+      const locale = resolveLocale(employee.locale, notificationConfig.locale);
+
       // Prepare template data
       const stellarExplorerUrl =
         config.STELLAR_EXPLORER_URL || 'https://stellar.expert/explorer/public/tx';
@@ -171,15 +405,11 @@ export class NotificationService {
         transactionUrl: `${stellarExplorerUrl}/${paymentData.transactionHash}`,
         paymentDate: paymentData.timestamp,
         organizationName: organization.name,
-        locale: employee.locale || notificationConfig.locale || 'en',
+        locale,
       };
 
-      // Render templates
-      const html = this.templateRenderer.renderHtml(
-        'payment-notification',
-        templateData
-      );
-      const text = this.templateRenderer.renderText(
+      // Render HTML, plain-text, and localized subject from the same template data
+      const rendered = this.templateRenderer.renderEmail(
         'payment-notification',
         templateData
       );
@@ -196,9 +426,9 @@ export class NotificationService {
       const result = await this.emailProvider.send({
         to: employee.email,
         from: `${notificationConfig.fromName} <${notificationConfig.fromEmail}>`,
-        subject: `Payment Received - ${paymentData.amount} ${paymentData.assetCode}`,
-        html,
-        text,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
       });
 
       // Track result
@@ -372,9 +602,7 @@ export class NotificationService {
 
   private initializeEmailProvider(providerType: EmailProviderType): IEmailProvider {
     const apiKey =
-      providerType === EmailProviderType.RESEND
-        ? config.RESEND_API_KEY
-        : config.SENDGRID_API_KEY;
+      providerType === EmailProviderType.RESEND ? config.RESEND_API_KEY : config.SENDGRID_API_KEY;
 
     if (!apiKey) {
       throw new Error(

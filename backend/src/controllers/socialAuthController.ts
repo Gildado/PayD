@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Pool } from 'pg';
 import { config } from '../config/env.js';
 import { apiErrorResponse, ErrorCodes } from '../utils/apiError.js';
+import logger from '../utils/logger.js';
 
 const pool = new Pool({ connectionString: config.DATABASE_URL });
 
@@ -35,7 +36,7 @@ export const SocialAuthController = {
         data: result.rows,
       });
     } catch (err) {
-      console.error('[SocialAuth] listIdentities error:', err);
+      logger.error('SocialAuth listIdentities failed', err);
       return res
         .status(500)
         .json(apiErrorResponse(ErrorCodes.INTERNAL_ERROR, 'Failed to retrieve social identities'));
@@ -124,7 +125,7 @@ export const SocialAuthController = {
       });
     } catch (err) {
       await client.query('ROLLBACK');
-      console.error('[SocialAuth] unlinkProvider error:', err);
+      logger.error('SocialAuth unlinkProvider failed', err);
       return res
         .status(500)
         .json(apiErrorResponse(ErrorCodes.INTERNAL_ERROR, 'Failed to unlink social identity'));
@@ -132,4 +133,51 @@ export const SocialAuthController = {
       client.release();
     }
   },
+
+  /**
+   * POST /auth/social-fallback
+   * Orchestrates fallback when a social auth provider is unavailable or fails (#1274).
+   */
+  async fallbackProvider(req: Request, res: Response) {
+    try {
+      const { requestedProvider, identifier, failureCode, preferredFallback } = req.body;
+      if (!requestedProvider || !SUPPORTED_PROVIDERS.includes(requestedProvider)) {
+        return res
+          .status(400)
+          .json(
+            apiErrorResponse(
+              ErrorCodes.VALIDATION_ERROR,
+              `Invalid provider. Must be one of: ${SUPPORTED_PROVIDERS.join(', ')}`
+            )
+          );
+      }
+
+      const workflowContext = req.user ?? {
+        id: 0,
+        organizationId: 1,
+        role: 'EMPLOYEE' as const,
+      };
+
+      const { SocialAuthFallbackWorkflow } = await import('../workflows/socialAuthFallbackWorkflow.js');
+      const workflow = new SocialAuthFallbackWorkflow();
+      const result = await workflow.execute(workflowContext, {
+        requestedProvider,
+        identifier,
+        failureCode,
+        preferredFallback,
+      });
+
+      return res.status(result.status === 'completed' ? 200 : 400).json({
+        success: result.status === 'completed',
+        data: result.output,
+        error: result.error,
+      });
+    } catch (err: any) {
+      logger.error('SocialAuth fallbackProvider failed', err);
+      return res
+        .status(500)
+        .json(apiErrorResponse(ErrorCodes.INTERNAL_ERROR, 'Failed to process social auth fallback'));
+    }
+  },
 };
+

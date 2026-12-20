@@ -39,9 +39,14 @@ import circuitBreakerRoutes from '../circuitBreakerRoutes.js';
 import analyticsRoutes from '../analyticsRoutes.js';
 import migrationStatusRoutes from '../migrationStatusRoutes.js';
 import adminAuditRoutes from '../adminAuditRoutes.js';
-import auditIntegrityRoutes from '../auditIntegrityRoutes.js';
+import reportAgentRoutes from '../reportAgentRoutes.js';
+import workflowRoutes from '../workflowRoutes.js';
+import contractEventRoutes from '../contractEventRoutes.js';
 
 const router = Router();
+
+router.use('/workflows', apiRateLimit(), workflowRoutes);
+router.use('/events', dataRateLimit(), contractEventRoutes);
 
 router.use('/auth', authRateLimit(), authRoutes);
 
@@ -78,6 +83,6 @@ router.use('/circuit-breakers', apiRateLimit(), circuitBreakerRoutes);
 router.use('/analytics', dataRateLimit(), analyticsRoutes);
 router.use('/migrations', apiRateLimit(), migrationStatusRoutes);
 router.use('/admin-audit', dataRateLimit(), adminAuditRoutes);
-router.use('/audit-integrity', dataRateLimit(), auditIntegrityRoutes);
+router.use('/report-agent', dataRateLimit(), reportAgentRoutes);
 
 export default router;

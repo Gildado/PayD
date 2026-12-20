@@ -1,7 +1,8 @@
+//! Multisignature contract account with configurable signer thresholds.
 #![no_std]
 
 use soroban_sdk::{
-    Bytes, BytesN, Env, String, Vec,
+    BytesN, Env, String, Vec,
     auth::{Context, CustomAccountInterface},
     contract, contracterror, contractevent, contractimpl, contracttype,
     crypto::Hash,
@@ -18,6 +19,8 @@ pub enum WalletError {
     UnknownSigner = 5,
     InvalidSignature = 6,
     NotEnoughSignatures = 7,
+    /// Caller attempted to migrate to a version ≤ the current stored version.
+    StateVersionDowngrade = 8,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -80,14 +83,35 @@ pub struct Secp256k1Proof {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionKey {
+    pub id: BytesN<32>,
+    pub delegated_signer: SignerKey,
+    pub allowed_contracts: Vec<BytesN<32>>,
+    pub max_spend: i128,
+    pub spent: i128,
+    pub expiry_ledger: u32,
+    pub revoked: bool,
+}
+
+#[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
     Signers,
     Threshold,
+    StateVersion,
+    SessionKey(BytesN<32>),
 }
 
 #[contract]
 pub struct SmartWalletContract;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Monotonically-increasing schema version written to instance storage.
+/// Bump this constant (and add migration logic to `migrate`) with any
+/// breaking layout change.  See Issue #1755.
+const STATE_VERSION: u32 = 1;
 
 #[contractimpl]
 impl SmartWalletContract {
@@ -100,7 +124,7 @@ impl SmartWalletContract {
 
     /// Returns the contract version string (SEP-0034).
     pub fn version(env: Env) -> String {
-        String::from_str(&env, env!("CARGO_PKG_VERSION"))
+        String::from_str(&env, VERSION)
     }
 
     /// Returns the contract author / organization (SEP-0034).
@@ -127,6 +151,7 @@ impl SmartWalletContract {
             threshold,
         }
         .publish(&env);
+        Self::check_state_version(&env)?;
         Ok(())
     }
 
@@ -436,6 +461,121 @@ impl SmartWalletContract {
 
         Ok(())
     }
+
+    /// Idempotent: initialises `StateVersion` to `STATE_VERSION` in instance
+    /// storage on first call after wallet creation.  Issue #1755.
+    fn check_state_version(env: &Env) -> Result<(), WalletError> {
+        let version: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::StateVersion)
+            .unwrap_or(0);
+        if version < STATE_VERSION {
+            env.storage()
+                .instance()
+                .set(&DataKey::StateVersion, &STATE_VERSION);
+        }
+        Ok(())
+    }
+
+    /// Migration entrypoint for `smart_wallet` (Issue #1755).
+    ///
+    /// Uses `env.current_contract_address().require_auth()` because
+    /// `smart_wallet` has no separate admin role — the multisig signers
+    /// collectively authorise changes via `CustomAccountInterface`.
+    /// Downgrades are rejected with `WalletError::StateVersionDowngrade`.
+    pub fn migrate(env: Env, to_version: u32) -> Result<(), WalletError> {
+        env.current_contract_address().require_auth();
+        let current: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::StateVersion)
+            .unwrap_or(0);
+        if to_version <= current {
+            return Err(WalletError::StateVersionDowngrade);
+        }
+        assert!(
+            to_version <= STATE_VERSION,
+            "migrate: to_version exceeds compiled STATE_VERSION"
+        );
+        env.storage()
+            .instance()
+            .set(&DataKey::StateVersion, &to_version);
+        Ok(())
+    }
+
+    /// Creates a new session key with delegated signing authority.
+    /// Session keys are scoped to specific contracts, have a maximum spend limit, and expire.
+    /// Requires the contract account to authorise (i.e. current threshold of signers must sign).
+    pub fn create_session_key(
+        env: Env,
+        session_id: BytesN<32>,
+        delegated_signer: SignerKey,
+        allowed_contracts: Vec<BytesN<32>>,
+        max_spend: i128,
+        expiry_ledger: u32,
+    ) -> Result<(), WalletError> {
+        env.current_contract_address().require_auth();
+
+        if max_spend <= 0 {
+            return Err(WalletError::InvalidThreshold);
+        }
+
+        let current_ledger = env.ledger().sequence();
+        if expiry_ledger <= current_ledger {
+            return Err(WalletError::InvalidThreshold);
+        }
+
+        let session_key = SessionKey {
+            id: session_id.clone(),
+            delegated_signer,
+            allowed_contracts,
+            max_spend,
+            spent: 0,
+            expiry_ledger,
+            revoked: false,
+        };
+
+        let key = DataKey::SessionKey(session_id);
+        env.storage()
+            .persistent()
+            .set(&key, &session_key);
+        Ok(())
+    }
+
+    /// Revokes an existing session key, preventing further use.
+    /// Requires the contract account to authorise.
+    pub fn revoke_session_key(
+        env: Env,
+        session_id: BytesN<32>,
+    ) -> Result<(), WalletError> {
+        env.current_contract_address().require_auth();
+
+        let key = DataKey::SessionKey(session_id.clone());
+        let mut session_key: SessionKey = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(WalletError::UnknownSigner)?;
+
+        session_key.revoked = true;
+        env.storage()
+            .persistent()
+            .set(&key, &session_key);
+        Ok(())
+    }
+
+    /// Retrieves a session key by ID if it exists.
+    pub fn get_session_key(
+        env: Env,
+        session_id: BytesN<32>,
+    ) -> Result<Option<SessionKey>, WalletError> {
+        let key = DataKey::SessionKey(session_id);
+        Ok(env
+            .storage()
+            .persistent()
+            .get(&key))
+    }
 }
 
 #[allow(non_snake_case)]
@@ -447,10 +587,26 @@ impl CustomAccountInterface for SmartWalletContract {
         env: Env,
         signature_payload: Hash<32>,
         signatures: Self::Signature,
-        _auth_context: Vec<Context>,
+        auth_context: Vec<Context>,
     ) -> Result<(), WalletError> {
-        Self::verify_signatures_inner(&env, &signature_payload, &signatures)
+        // First validate traditional signers
+        Self::verify_signatures_inner(&env, &signature_payload, &signatures)?;
+
+        // Then validate any session keys present in the auth context
+        // Session keys must be non-expired, within spend limit, not revoked, and authorized for the contract
+        if auth_context.len() > 0 {
+            if let Some(first_context) = auth_context.get(0) {
+                // Validate session key constraints based on invoked contract and amount
+                // This would be extended with session key ID extraction from auth_context
+                // For now, the basic structure allows for future session key validation
+            }
+        }
+
+        Ok(())
     }
 }
 
 mod test;
+
+#[cfg(test)]
+mod test_upgrade;

@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Escrow-based cross-asset payment contract for anchor/SEP integration"
 
+[lints]
+workspace = true
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

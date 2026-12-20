@@ -2,6 +2,8 @@ import winston from 'winston';
 import { ElasticsearchTransport } from 'winston-elasticsearch';
 import { Client } from '@elastic/elasticsearch';
 import { getRequestId, REQUEST_ID_HEADER } from '../middlewares/requestIdMiddleware.js';
+import { getCorrelationId, CORRELATION_ID_HEADER } from './correlationContext.js';
+import { trace, context } from '@opentelemetry/api';
 
 // ElasticsearchTransport's client type lags behind @elastic/elasticsearch v8;
 // cast via unknown to avoid declaration-file version conflicts.
@@ -20,40 +22,122 @@ const requestIdFormat = winston.format((info) => {
   if (requestId) {
     (info as Record<string, unknown>)[REQUEST_ID_HEADER] = requestId;
   }
+  // Inject trace ID from OpenTelemetry context for trace-to-log correlation
+  const span = trace.getSpan(context.active());
+  if (span) {
+    const spanContext = span.spanContext();
+    if (spanContext.traceId) {
+      (info as Record<string, unknown>).traceId = spanContext.traceId;
+      (info as Record<string, unknown>).spanId = spanContext.spanId;
+    }
+  }
   return info;
+});
+
+// Inject the async-context correlation ID into every log entry automatically.
+const correlationIdFormat = winston.format((info) => {
+  const correlationId = getCorrelationId();
+  if (correlationId) {
+    (info as Record<string, unknown>)[CORRELATION_ID_HEADER] = correlationId;
+  }
+  return info;
+});
+
+export const SENSITIVE_DENY_LIST = new Set([
+  'password',
+  'token',
+  'accessToken',
+  'refreshToken',
+  'secret',
+  'sponsorSecret',
+  'sponsor_secret',
+  'privateKey',
+  'private_key',
+  'secretKey',
+  'secret_key',
+  'seed',
+  'ssn',
+  'taxId',
+  'tax_id',
+  'nationalId',
+  'national_id',
+  'email',
+  'authorization',
+  'cookie',
+]);
+
+export function redactSensitiveData(obj: unknown, seen = new WeakSet()): unknown {
+  if (obj === null || obj === undefined) return obj;
+  if (typeof obj !== 'object') return obj;
+
+  if (seen.has(obj as object)) return '[Circular]';
+  seen.add(obj as object);
+
+  if (Array.isArray(obj)) {
+    return obj.map((item) => redactSensitiveData(item, seen));
+  }
+
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+    if (SENSITIVE_DENY_LIST.has(key.toLowerCase()) || SENSITIVE_DENY_LIST.has(key)) {
+      result[key] = '[REDACTED]';
+    } else if (typeof value === 'object' && value !== null) {
+      result[key] = redactSensitiveData(value, seen);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+export const redactionFormat = winston.format((info) => {
+  return redactSensitiveData(info) as winston.Logform.TransformableInfo;
 });
 
 // Console format: colorized for dev, JSON for prod
 const consoleFormat = isProduction
-  ? combine(requestIdFormat(), timestamp(), errors({ stack: true }), json())
+  ? combine(requestIdFormat(), correlationIdFormat(), redactionFormat(), timestamp(), errors({ stack: true }), json())
   : combine(
       requestIdFormat(),
+      correlationIdFormat(),
+      redactionFormat(),
       colorize({ all: true }),
       timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
       errors({ stack: true }),
       printf(({ timestamp: ts, level, message, traceId, ...meta }) => {
         const requestId = (meta as Record<string, unknown>)[REQUEST_ID_HEADER];
+        const correlationId = (meta as Record<string, unknown>)[CORRELATION_ID_HEADER];
         const metaCopy = { ...meta };
         delete (metaCopy as Record<string, unknown>)[REQUEST_ID_HEADER];
+        delete (metaCopy as Record<string, unknown>)[CORRELATION_ID_HEADER];
         const metaStr = Object.keys(metaCopy).length ? ` ${JSON.stringify(metaCopy)}` : '';
         const traceStr = traceId ? ` [trace:${traceId}]` : '';
         const reqStr = requestId ? ` [req:${requestId}]` : '';
         return `[${ts}] [${level}]${traceStr}${reqStr} ${message}${metaStr}`;
-      }),
+      })
     );
+
+const fileFormat = combine(
+  requestIdFormat(),
+  correlationIdFormat(),
+  redactionFormat(),
+  timestamp(),
+  errors({ stack: true }),
+  json(),
+);
 
 const transports: winston.transport[] = [
   new winston.transports.Console({ format: consoleFormat }),
   new winston.transports.File({
     filename: 'logs/error.log',
     level: 'error',
-    format: combine(requestIdFormat(), timestamp(), errors({ stack: true }), json()),
+    format: fileFormat,
     maxsize: 10 * 1024 * 1024, // 10 MB
     maxFiles: 5,
   }),
   new winston.transports.File({
     filename: 'logs/combined.log',
-    format: combine(requestIdFormat(), timestamp(), errors({ stack: true }), json()),
+    format: fileFormat,
     maxsize: 20 * 1024 * 1024, // 20 MB
     maxFiles: 10,
   }),
@@ -79,7 +163,7 @@ if (esEnabled) {
   });
 
   esTransport.on('error', (err) => {
-    // eslint-disable-next-line no-console
+    // eslint-disable-next-line no-console -- fallback console output when elasticsearch transport fails
     console.error('Elasticsearch transport error:', err.message);
   });
 
