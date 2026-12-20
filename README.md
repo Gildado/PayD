@@ -328,6 +328,13 @@ Operational hardening work for the Stellar integration is tracked in GitHub Issu
 - Soroban RPC failover metrics and endpoint health observability
 - Webhook delivery log retention and scheduled purge jobs
 
+Backend API hardening work is also tracked in GitHub Issues, including:
+
+- Standard `RateLimit-*` headers and `Retry-After` on rate-limited responses
+- JWT key rotation with `kid` headers and a verification grace window
+- Documented versioning and `Sunset` header policy for deprecated API routes
+- A route-auth audit that flags endpoints missing auth or a `@public` marker
+
 ## 🙌 Contributors
 
 We'd like to extend a huge thank you to everyone who has contributed to making PayD what it is today! For a full list of our amazing contributors, please see our [Contributors List](CONTRIBUTORS.md).
