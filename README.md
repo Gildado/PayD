@@ -319,6 +319,15 @@ execute against the local network instead of previewing the plan, use:
 npm run contracts:bootstrap -- --contract bulk_payment,cross_asset_payment
 ```
 
+## 🗺 Roadmap & Tracking
+
+Operational hardening work for the Stellar integration is tracked in GitHub Issues, including:
+
+- Fee-bump support for transactions stalled during congestion
+- Sequence-number collision handling and safe retry for concurrent submissions
+- Soroban RPC failover metrics and endpoint health observability
+- Webhook delivery log retention and scheduled purge jobs
+
 ## 🙌 Contributors
 
 We'd like to extend a huge thank you to everyone who has contributed to making PayD what it is today! For a full list of our amazing contributors, please see our [Contributors List](CONTRIBUTORS.md).
