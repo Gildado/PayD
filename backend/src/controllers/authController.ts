@@ -5,7 +5,7 @@ import crypto from 'crypto';
 
 import { Pool } from 'pg';
 import { config } from '../config/env.js';
-import jwt from 'jsonwebtoken';
+import { signAccessToken, signRefreshToken } from '../utils/jwtSecurity.js';
 import { validatePasswordStrength } from '../utils/passwordStrength.js';
 import { apiErrorResponse, ErrorCodes } from '../utils/apiError.js';
 import { getRedisClient } from '../services/rateLimitService.js';
@@ -322,12 +322,12 @@ export class AuthController {
 
         await client.query('COMMIT');
 
-        const accessToken = jwt.sign(
+        const accessToken = signAccessToken(
           { id: userId, email: emailNorm, organizationId, role: 'EMPLOYER' },
-          config.JWT_SECRET,
+          config,
           { expiresIn: '1h' }
         );
-        const refreshToken = jwt.sign({ id: userId }, config.JWT_REFRESH_SECRET, {
+        const refreshToken = signRefreshToken({ id: userId }, config, {
           expiresIn: '7d',
         });
 
@@ -449,7 +449,7 @@ export class AuthController {
           walletAddress,
         ]);
 
-        const accessToken = jwt.sign(
+        const accessToken = signAccessToken(
           {
             id: user.id,
             walletAddress: user.wallet_address,
@@ -457,11 +457,11 @@ export class AuthController {
             organizationId: user.organization_id,
             role: user.role,
           },
-          config.JWT_SECRET,
+          config,
           { expiresIn: '1h' }
         );
 
-        const refreshToken = jwt.sign({ id: user.id }, config.JWT_REFRESH_SECRET, {
+        const refreshToken = signRefreshToken({ id: user.id }, config, {
           expiresIn: '7d',
         });
 
@@ -652,7 +652,7 @@ export class AuthController {
           client.release();
         }
 
-        const accessToken = jwt.sign(
+        const accessToken = signAccessToken(
           {
             id: newUser.id,
             walletAddress: newUser.wallet_address,
@@ -660,7 +660,7 @@ export class AuthController {
             organizationId: newUser.organization_id,
             role: newUser.role,
           },
-          config.JWT_SECRET,
+          config,
           { expiresIn: '1h' }
         );
         return res.json({ accessToken });
@@ -674,18 +674,18 @@ export class AuthController {
       // Clear brute-force counters on successful login
       await clearFailedAttemptsByWallet(walletAddress);
 
-      const accessToken = jwt.sign(
+      const accessToken = signAccessToken(
         {
           id: user.id,
           walletAddress: user.wallet_address,
           organizationId: user.organization_id,
           role: user.role,
         },
-        config.JWT_SECRET,
+        config,
         { expiresIn: '1h' }
       );
 
-      const refreshToken = jwt.sign({ id: user.id }, config.JWT_REFRESH_SECRET, {
+      const refreshToken = signRefreshToken({ id: user.id }, config, {
         expiresIn: '7d',
       });
 

@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
 import { config } from '../config/env.js';
 import { JWTPayload } from '../types/auth.js';
 import { apiErrorResponse, ErrorCodes } from '../utils/apiError.js';
+import { verifyAccessToken } from '../utils/jwtSecurity.js';
 
 function extractBearerToken(authHeader: string | undefined): string | null {
   if (!authHeader) return null;
@@ -28,7 +28,7 @@ export const authenticateJWT = (req: Request, res: Response, next: NextFunction)
   }
 
   try {
-    const decoded = jwt.verify(token, config.JWT_SECRET) as JWTPayload;
+    const decoded = verifyAccessToken<JWTPayload>(token, config);
     req.user = decoded;
     next();
   } catch {

@@ -64,6 +64,10 @@ const envSchema = z.object({
     .default('60'),
   JWT_SECRET: jwtSecretSchema('JWT_SECRET'),
   JWT_REFRESH_SECRET: jwtSecretSchema('JWT_REFRESH_SECRET'),
+  JWT_ACTIVE_KID: z.string().min(1).optional(),
+  JWT_REFRESH_ACTIVE_KID: z.string().min(1).optional(),
+  JWT_KEYS: z.string().optional(),
+  JWT_REFRESH_KEYS: z.string().optional(),
   // Email notification configuration
   EMAIL_PROVIDER: z.enum(['resend', 'sendgrid']).default('resend'),
   EMAIL_FROM_ADDRESS: z.string().default('noreply@payd.example.com'),

@@ -29,6 +29,8 @@ async function startServer() {
   assertJwtSecretsSecure({
     JWT_SECRET: process.env.JWT_SECRET,
     JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET,
+    JWT_KEYS: process.env.JWT_KEYS,
+    JWT_REFRESH_KEYS: process.env.JWT_REFRESH_KEYS,
   });
 
   const server = createServer(app);

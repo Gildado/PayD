@@ -1,8 +1,12 @@
-import jwt from 'jsonwebtoken';
 import { config } from '../config/env.js';
+import {
+  signAccessToken,
+  signRefreshToken,
+  verifyRefreshTokenWithKeyring,
+} from '../utils/jwtSecurity.js';
 
 export const generateToken = (user: any) => {
-  return jwt.sign(
+  return signAccessToken(
     {
       id: user.id,
       walletAddress: user.wallet_address ?? user.walletAddress ?? null,
@@ -10,15 +14,15 @@ export const generateToken = (user: any) => {
       organizationId: user.organization_id ?? user.organizationId ?? null,
       role: user.role,
     },
-    config.JWT_SECRET,
+    config,
     { expiresIn: '1h' }
   );
 };
 
 export const generateRefreshToken = (userId: number): string => {
-  return jwt.sign({ id: userId }, config.JWT_REFRESH_SECRET, { expiresIn: '7d' });
+  return signRefreshToken({ id: userId }, config, { expiresIn: '7d' });
 };
 
 export const verifyRefreshToken = (token: string): { id: number } => {
-  return jwt.verify(token, config.JWT_REFRESH_SECRET) as { id: number };
+  return verifyRefreshTokenWithKeyring<{ id: number }>(token, config);
 };
