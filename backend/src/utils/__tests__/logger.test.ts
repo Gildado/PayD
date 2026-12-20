@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import logger from '../logger.js';
+import { redactSensitiveData } from '../logger.js';
 import { runWithRequestId } from '../../middlewares/requestIdMiddleware.js';
 
 describe('Logger request ID enrichment', () => {
@@ -65,5 +65,26 @@ describe('Logger request ID enrichment', () => {
     expect(employeeLog).toContain('"tax_id":"[REDACTED]"');
     expect(employeeLog).toContain('"ssn":"[REDACTED]"');
     expect(employeeLog).toContain('"name":"John Doe"');
+  });
+
+  it('redacts nested token keys, bearer values, and Stellar secret seeds', () => {
+    const seed = `S${'A'.repeat(55)}`;
+    const redacted = JSON.stringify(redactSensitiveData({
+      request: {
+        accessToken: 'access-token-value',
+        oauth_access_token: 'oauth-token-value',
+        client_secret: 'client-secret-value',
+        authorization: 'Bearer eyJhbGciOi.test.signature',
+        note: `Signer seed: ${seed}; header: Bearer eyJhbGciOi.test.signature`,
+      },
+    }));
+
+    expect(redacted).toContain('"accessToken":"[REDACTED]"');
+    expect(redacted).toContain('"oauth_access_token":"[REDACTED]"');
+    expect(redacted).toContain('"client_secret":"[REDACTED]"');
+    expect(redacted).toContain('"authorization":"[REDACTED]"');
+    expect(redacted).toContain('Bearer [REDACTED]');
+    expect(redacted).not.toContain(seed);
+    expect(redacted).not.toContain('eyJhbGciOi.test.signature');
   });
 });

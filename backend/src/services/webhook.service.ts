@@ -22,6 +22,7 @@ export const WEBHOOK_EVENTS = {
   CLAIMABLE_BALANCE_CLAIMED: 'claimable_balance.claimed',
   CLAIMABLE_BALANCE_RECLAIMED: 'claimable_balance.reclaimed',
   CLAIMABLE_BALANCE_EXPIRING: 'claimable_balance.expiring',
+  STORAGE_RENT_EXPIRING: 'storage.rent.expiring',
 } as const;
 
 const MAX_ATTEMPTS = 4;
@@ -45,7 +46,14 @@ export class WebhookService {
     payload: object,
   ): Promise<void> {
     const result = await pool.query(
-      `SELECT * FROM webhook_subscriptions
+      `WITH expired_secrets AS (
+         UPDATE webhook_subscriptions
+         SET previous_secret = NULL, previous_secret_expires_at = NULL
+         WHERE organization_id = $1 AND previous_secret_expires_at <= NOW()
+       )
+       SELECT id, url, secret,
+              CASE WHEN previous_secret_expires_at > NOW() THEN previous_secret ELSE NULL END AS previous_secret
+       FROM webhook_subscriptions
        WHERE organization_id = $1 AND is_active = true
          AND (events @> ARRAY[$2] OR events @> ARRAY['*'])`,
       [organizationId, eventType],
@@ -60,22 +68,58 @@ export class WebhookService {
     );
   }
 
+  static async rotateSecret(
+    subscriptionId: string,
+    organizationId: number,
+    newSecret: string,
+    overlapHours = 24
+  ): Promise<boolean> {
+    if (newSecret.length < 32 || newSecret.length > 256) {
+      throw new Error('Secret must be between 32 and 256 characters.');
+    }
+    if (!Number.isInteger(overlapHours) || overlapHours < 1 || overlapHours > 720) {
+      throw new Error('Overlap window must be between 1 and 720 hours.');
+    }
+
+    const result = await pool.query(
+      `UPDATE webhook_subscriptions
+       SET previous_secret = secret,
+           previous_secret_expires_at = NOW() + ($3 * INTERVAL '1 hour'),
+           secret = $4,
+           updated_at = NOW()
+       WHERE id = $1 AND organization_id = $2
+       RETURNING id`,
+      [subscriptionId, organizationId, overlapHours, newSecret]
+    );
+    return result.rows.length > 0;
+  }
+
   private static async deliverWithRetry(
-    subscription: { id: string | number; url: string; secret: string },
+    subscription: {
+      id: string | number;
+      url: string;
+      secret: string;
+      previous_secret?: string | null;
+    },
     eventType: string,
     payloadStr: string,
     attempt: number,
   ): Promise<void> {
     try {
       const signature = generateSignature(payloadStr, subscription.secret);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-PayD-Signature': `sha256=${signature}`,
+        'X-PayD-Event': eventType,
+        'X-PayD-Delivery-Attempt': String(attempt),
+      };
+      if (subscription.previous_secret) {
+        headers['X-PayD-Signature-Previous'] =
+          `sha256=${generateSignature(payloadStr, subscription.previous_secret)}`;
+      }
 
       await axios.post(subscription.url, payloadStr, {
-        headers: {
-          'Content-Type': 'application/json',
-          'X-PayD-Signature': `sha256=${signature}`,
-          'X-PayD-Event': eventType,
-          'X-PayD-Delivery-Attempt': String(attempt),
-        },
+        headers,
         timeout: 10000,
       });
 

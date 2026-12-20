@@ -71,6 +71,7 @@ export interface UpgradeLog {
   registry_id: number;
   previous_wasm_hash: string;
   new_wasm_hash: string;
+  target_version?: string | null;
   status:
     | 'pending'
     | 'simulated'
@@ -121,6 +122,9 @@ const DEFAULT_MIGRATION_STEPS: Omit<MigrationStep, 'id'>[] = [
   { name: 'Re-index contract data entries', status: 'pending', message: null },
   { name: 'Emit upgrade audit event', status: 'pending', message: null },
 ];
+const MIGRATION_ENTRYPOINTS = new Set(['step-0', 'step-1', 'step-2', 'step-3']);
+const SEMVER_PATTERN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 /**
  * Builds a deterministic set of migration steps with stable IDs.
@@ -131,6 +135,16 @@ const DEFAULT_MIGRATION_STEPS: Omit<MigrationStep, 'id'>[] = [
  */
 function buildDefaultMigrationSteps(): MigrationStep[] {
   return DEFAULT_MIGRATION_STEPS.map((s, i) => ({ id: `step-${i}`, ...s }));
+}
+
+function compareVersions(left: string, right: string): number {
+  const leftParts = left.split(/[.+-]/).slice(0, 3).map(Number);
+  const rightParts = right.split(/[.+-]/).slice(0, 3).map(Number);
+  for (let i = 0; i < 3; i++) {
+    const difference = (leftParts[i] ?? 0) - (rightParts[i] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
 }
 
 /**
@@ -257,12 +271,14 @@ export class ContractUpgradeService {
         };
       }
     } catch (rpcError: unknown) {
-      // RPC unreachable — skip on-chain check rather than blocking the flow.
-      // Log the issue but allow the admin to proceed with format-valid hashes.
       logger.warn(
-        'ContractUpgradeService: RPC reachability check failed, skipping on-chain validation',
+        'ContractUpgradeService: RPC reachability check failed',
         { error: rpcError }
       );
+      return {
+        valid: false,
+        reason: 'Unable to verify that the WASM hash exists on the network.',
+      };
     }
 
     return { valid: true };
@@ -293,19 +309,57 @@ export class ContractUpgradeService {
     registryId: number,
     newWasmHash: string,
     initiatedBy: string,
-    notes?: string
+    notes?: string,
+    metadata: { targetVersion?: string; migrationEntrypoints?: string[] } = {}
   ): Promise<{ upgradeLogId: number; simulation: UpgradeSimulationResult }> {
     const contract = await ContractUpgradeService.getContract(registryId);
     if (!contract) throw new Error('Contract not found in registry.');
 
-    const migrationSteps = buildDefaultMigrationSteps();
+    const hashValidation = await ContractUpgradeService.validateWasmHash(registryId, newWasmHash);
+    const compatibilityWarnings: string[] = [];
+    const compatibilityErrors: string[] = [];
+    if (!hashValidation.valid) {
+      const message = hashValidation.reason ?? 'WASM hash validation failed.';
+      compatibilityErrors.push(message);
+      compatibilityWarnings.push(message);
+    }
+
+    if (metadata.targetVersion) {
+      if (!SEMVER_PATTERN.test(metadata.targetVersion)) {
+        const message = 'Target version metadata must use semantic versioning.';
+        compatibilityErrors.push(message);
+        compatibilityWarnings.push(message);
+      } else if (compareVersions(metadata.targetVersion, contract.version) <= 0) {
+        const message = 'Target version must be newer than the currently registered version.';
+        compatibilityErrors.push(message);
+        compatibilityWarnings.push(message);
+      }
+    } else {
+      compatibilityWarnings.push('Target version metadata was not provided.');
+    }
+
+    const migrationEntrypoints = metadata.migrationEntrypoints ?? Array.from(MIGRATION_ENTRYPOINTS);
+    const unsupportedEntrypoints = migrationEntrypoints.filter(
+      (entrypoint) => !MIGRATION_ENTRYPOINTS.has(entrypoint)
+    );
+    if (unsupportedEntrypoints.length > 0) {
+      const message = `Unsupported migration entrypoints: ${unsupportedEntrypoints.join(', ')}.`;
+      compatibilityErrors.push(message);
+      compatibilityWarnings.push(message);
+    }
+
+    const defaultSteps = buildDefaultMigrationSteps();
+    const migrationSteps = migrationEntrypoints
+      .filter((entrypoint) => MIGRATION_ENTRYPOINTS.has(entrypoint))
+      .map((entrypoint) => defaultSteps.find((step) => step.id === entrypoint))
+      .filter((step): step is MigrationStep => step !== undefined);
 
     // ── Create log row in 'pending' state ───────────────────────────────
     const logResult = await pool.query<{ id: number }>(
       `INSERT INTO contract_upgrade_logs
          (registry_id, previous_wasm_hash, new_wasm_hash, status,
-          migration_steps, initiated_by, notes)
-       VALUES ($1, $2, $3, 'pending', $4, $5, $6)
+          migration_steps, initiated_by, notes, target_version)
+       VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7)
        RETURNING id`,
       [
         registryId,
@@ -314,6 +368,7 @@ export class ContractUpgradeService {
         JSON.stringify(migrationSteps),
         initiatedBy,
         notes ?? null,
+        metadata.targetVersion ?? null,
       ]
     );
     const upgradeLogId = logResult.rows[0]?.id;
@@ -323,19 +378,17 @@ export class ContractUpgradeService {
     let simulation: UpgradeSimulationResult;
 
     try {
+      if (compatibilityErrors.length > 0) {
+        throw new Error(compatibilityErrors.join(' '));
+      }
       const server = getRpcServer();
       const networkPassphrase = getNetworkPassphrase();
-      const rpcUrl = getSorobanRpcUrl();
 
-      // We need a funded source account to build a valid transaction.
-      // Use the contract's admin address from registry as a best-effort
-      // source; if unavailable, fall back to a static fee-only account.
+      // Simulation requires a real source account to construct the transaction.
       let sourceAccount;
       try {
         sourceAccount = await server.getAccount(initiatedBy);
       } catch {
-        // If the admin account is not on-chain yet (testnet), use RPC
-        // directly via raw JSON-RPC to avoid crashing the simulation flow.
         sourceAccount = null;
       }
 
@@ -364,7 +417,7 @@ export class ContractUpgradeService {
             memoryBytes: '0',
             latestLedger: simResponse.latestLedger,
             transactionData: null,
-            warnings: [],
+            warnings: compatibilityWarnings,
             error: simResponse.error,
           };
         } else {
@@ -391,17 +444,13 @@ export class ContractUpgradeService {
             memoryBytes: simResponse.cost?.memBytes ?? '0',
             latestLedger: simResponse.latestLedger,
             transactionData: txDataXdr,
-            warnings: restoreWarning,
+            warnings: [...compatibilityWarnings, ...restoreWarning],
             error: null,
           };
         }
       } else {
-        // Source account unavailable — perform raw RPC call for cost estimate
-        simulation = await ContractUpgradeService.rawRpcSimulate(
-          rpcUrl,
-          contract.contract_id,
-          newWasmHash
-        );
+        simulation = ContractUpgradeService.unavailableRpcSimulation();
+        simulation.warnings = [...compatibilityWarnings, ...simulation.warnings];
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Simulation failed';
@@ -413,7 +462,7 @@ export class ContractUpgradeService {
         memoryBytes: '0',
         latestLedger: 0,
         transactionData: null,
-        warnings: [],
+        warnings: compatibilityWarnings,
         error: message,
       };
     }
@@ -432,63 +481,24 @@ export class ContractUpgradeService {
   }
 
   /**
-   * Fallback simulation: raw JSON-RPC call when the admin account is not
-   * yet loadable from the RPC server (e.g. new testnet keypair).
-   * Returns a partial result with cost estimate from the RPC fee stats.
+   * Never report a fee estimate as a successful simulation without a source
+   * account; the upgrade transaction cannot be validated in that case.
    *
    * Time  complexity: O(1).
    * Space complexity: O(1).
    */
-  private static async rawRpcSimulate(
-    rpcUrl: string,
-    _contractId: string,
-    _newWasmHash: string
-  ): Promise<UpgradeSimulationResult> {
-    // Without a funded source account we cannot build a valid signed
-    // transaction for simulation. Return a synthetic cost estimate based
-    // on typical Soroban upgrade resource usage so the UI can still show
-    // a fee preview.
-    try {
-      const response = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'getFeeStats',
-          params: {},
-        }),
-      });
-
-      const json = (await response.json()) as {
-        result?: { sorobanInclusionFee?: { p50?: string } };
-      };
-
-      const p50 = json.result?.sorobanInclusionFee?.p50 ?? '1000000';
-      return {
-        success: true,
-        estimatedFee: p50,
-        estimatedFeeXlm: stroopsToXlm(p50),
-        cpuInstructions: 'N/A',
-        memoryBytes: 'N/A',
-        latestLedger: 0,
-        transactionData: null,
-        warnings: ['Source account not on-chain — fee is a network median estimate.'],
-        error: null,
-      };
-    } catch {
-      return {
-        success: true,
-        estimatedFee: '1000000',
-        estimatedFeeXlm: stroopsToXlm(1000000),
-        cpuInstructions: 'N/A',
-        memoryBytes: 'N/A',
-        latestLedger: 0,
-        transactionData: null,
-        warnings: ['Could not reach RPC for fee estimate. Default shown.'],
-        error: null,
-      };
-    }
+  private static unavailableRpcSimulation(): UpgradeSimulationResult {
+    return {
+      success: false,
+      estimatedFee: '0',
+      estimatedFeeXlm: '0.0000000',
+      cpuInstructions: 'N/A',
+      memoryBytes: 'N/A',
+      latestLedger: 0,
+      transactionData: null,
+      warnings: ['The source account is unavailable; the upgrade transaction was not simulated.'],
+      error: 'A funded source account is required to simulate the upgrade.',
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -599,6 +609,10 @@ export class ContractUpgradeService {
       await pool.query(
         `UPDATE contract_registry
          SET current_wasm_hash = $1,
+             version = COALESCE(
+               (SELECT target_version FROM contract_upgrade_logs WHERE id = $3),
+               version
+             ),
              last_upgraded_at  = NOW(),
              last_upgraded_by  = $2
          WHERE id = (

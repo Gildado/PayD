@@ -3,6 +3,7 @@ import {
   checkMultipleLedgerEntryTtls,
   formatRentReport,
 } from '../storageRentMonitor.js';
+import { jest } from '@jest/globals';
 
 const LEDGERS_PER_DAY = Math.round((24 * 60 * 60) / 5);
 
