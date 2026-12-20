@@ -7,15 +7,17 @@ use soroban_sdk::{
     contracttype, symbol_short, token,
 };
 
+mod errors;
+
 // ── Errors ────────────────────────────────────────────────────────────────────
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(u32)]
 pub enum ContractError {
-    AlreadyInitialized = 1,
-    NotInitialized = 2,
-    Unauthorized = 3,
+    AlreadyInitialized = errors::ERR_ALREADY_INITIALIZED,
+    NotInitialized = errors::ERR_NOT_INITIALIZED,
+    Unauthorized = errors::ERR_UNAUTHORIZED,
     EmptyBatch = 4,
     BatchTooLarge = 5,
     InvalidAmount = 6,

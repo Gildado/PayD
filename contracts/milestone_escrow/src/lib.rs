@@ -5,6 +5,9 @@ use soroban_sdk::{
     Address, Env, String, Vec, contract, contracterror, contractevent, contractimpl, contracttype,
     token,
 };
+
+mod errors;
+
 const PERSISTENT_TTL_THRESHOLD: u32 = 20_000;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 120_000;
 const STATE_VERSION: u32 = 1;
@@ -26,9 +29,9 @@ pub const MAX_MILESTONES: u32 = 50;
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(u32)]
 pub enum ContractError {
-    AlreadyInitialized = 1,
-    NotInitialized = 2,
-    Unauthorized = 3,
+    AlreadyInitialized = errors::ERR_ALREADY_INITIALIZED,
+    NotInitialized = errors::ERR_NOT_INITIALIZED,
+    Unauthorized = errors::ERR_UNAUTHORIZED,
     InvalidAmount = 4,
     EscrowNotFound = 5,
     EscrowInactive = 6,

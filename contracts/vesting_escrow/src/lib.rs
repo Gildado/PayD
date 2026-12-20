@@ -5,15 +5,17 @@ use soroban_sdk::{
     Address, Env, String, contract, contracterror, contractevent, contractimpl, contracttype, token,
 };
 
+mod errors;
+
 // â”€â”€ Errors â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(u32)]
 pub enum ContractError {
-    AlreadyInitialized = 1,
-    NotInitialized = 2,
-    Unauthorized = 3,
+    AlreadyInitialized = errors::ERR_ALREADY_INITIALIZED,
+    NotInitialized = errors::ERR_NOT_INITIALIZED,
+    Unauthorized = errors::ERR_UNAUTHORIZED,
     /// Duration must be >= cliff duration.
     InvalidDuration = 4,
     /// Amount must be > 0.
