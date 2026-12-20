@@ -8,6 +8,7 @@ members = [
     "contracts/vesting_escrow",
     "contracts/asset_path_payment",
     "contracts/smart_wallet",
+    "contracts/hello_world",
 ]
 resolver = "2"
 
@@ -19,8 +20,19 @@ repository = "https://github.com/theahaco/scaffold-stellar"
 version = "0.0.1"
 description = "PayD — Decentralized payroll and payment platform on Stellar/Soroban"
 
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[workspace.lints.rustdoc]
+missing_crate_level_docs = "deny"
+
+[workspace.lints.clippy]
+expect_used = "deny"
+panic = "deny"
+unwrap_used = "deny"
+
 [workspace.dependencies.soroban-sdk]
-version = "23.4.0"
+version = "23.5.3"
 
 [workspace.dependencies.stellar-access]
 git = "https://github.com/OpenZeppelin/stellar-contracts"
@@ -47,3 +59,15 @@ strip = true
 [profile.release-with-logs]
 debug-assertions = true
 inherits = "release"
+
+# contracts/<target-crate>/Cargo.toml (only if using explicit [[test]] targets instead of tests/*.rs)
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+
+[[test]]
+name = "rbac_tests"
+path = "tests/rbac_tests.rs"
+
+[[test]]
+name = "metadata_tests"
+path = "tests/metadata_tests.rs"

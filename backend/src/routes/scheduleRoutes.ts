@@ -3,6 +3,9 @@ import { PayrollScheduleService } from '../services/payrollScheduleService.js';
 import { PayrollSchedulerService } from '../services/payrollSchedulerService.js';
 import { authenticateJWT } from '../middlewares/auth.js';
 import { authorizeRoles, isolateOrganization } from '../middlewares/rbac.js';
+import { validate } from '../middlewares/validate.js';
+import { createScheduleSchema, updateScheduleSchema, scheduleParamsSchema } from '../schemas/routeSchemas.js';
+import { idempotencyMiddleware } from '../middlewares/idempotency.js';
 import logger from '../utils/logger.js';
 
 const router = Router();
@@ -17,7 +20,7 @@ router.use(isolateOrganization);
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).organizationId;
+    const orgId = req.organizationId;
     const activeOnly = req.query.active === 'true';
 
     const schedules = await PayrollScheduleService.listByOrganization(orgId, activeOnly);
@@ -45,7 +48,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Schedule not found' });
     }
 
-    const orgId = (req as any).organizationId;
+    const orgId = req.organizationId;
     if (schedule.organization_id !== orgId) {
       return res.status(403).json({ error: 'Access denied' });
     }
@@ -64,22 +67,10 @@ router.get('/:id', async (req: Request, res: Response) => {
  * Create a new payroll schedule
  * POST /api/schedules
  */
-router.post('/', async (req: Request, res: Response) => {
+router.post('/', validate(createScheduleSchema), async (req: Request, res: Response) => {
   try {
-    const orgId = (req as any).organizationId;
+    const orgId = req.organizationId;
     const { name, frequency, timezone, asset_code } = req.body;
-
-    if (!name || !frequency) {
-      return res.status(400).json({
-        error: 'Missing required fields: name, frequency',
-      });
-    }
-
-    if (!['weekly', 'biweekly', 'monthly'].includes(frequency)) {
-      return res.status(400).json({
-        error: 'Invalid frequency. Must be: weekly, biweekly, or monthly',
-      });
-    }
 
     const schedule = await PayrollScheduleService.create({
       organization_id: orgId,
@@ -106,7 +97,7 @@ router.post('/', async (req: Request, res: Response) => {
  * Update a payroll schedule
  * PATCH /api/schedules/:id
  */
-router.patch('/:id', async (req: Request, res: Response) => {
+router.patch('/:id', validate(updateScheduleSchema), async (req: Request, res: Response) => {
   try {
     const scheduleId = parseInt(req.params.id, 10);
     const existing = await PayrollScheduleService.getById(scheduleId);
@@ -115,7 +106,7 @@ router.patch('/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Schedule not found' });
     }
 
-    const orgId = (req as any).organizationId;
+    const orgId = req.organizationId;
     if (existing.organization_id !== orgId) {
       return res.status(403).json({ error: 'Access denied' });
     }
@@ -154,7 +145,7 @@ router.post('/:id/deactivate', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Schedule not found' });
     }
 
-    const orgId = (req as any).organizationId;
+    const orgId = req.organizationId;
     if (existing.organization_id !== orgId) {
       return res.status(403).json({ error: 'Access denied' });
     }
@@ -185,7 +176,7 @@ router.delete('/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Schedule not found' });
     }
 
-    const orgId = (req as any).organizationId;
+    const orgId = req.organizationId;
     if (existing.organization_id !== orgId) {
       return res.status(403).json({ error: 'Access denied' });
     }
@@ -207,7 +198,7 @@ router.delete('/:id', async (req: Request, res: Response) => {
  * Manually trigger a schedule run
  * POST /api/schedules/:id/trigger
  */
-router.post('/:id/trigger', async (req: Request, res: Response) => {
+router.post('/:id/trigger', idempotencyMiddleware, async (req: Request, res: Response) => {
   try {
     const scheduleId = parseInt(req.params.id, 10);
     const existing = await PayrollScheduleService.getById(scheduleId);
@@ -216,7 +207,7 @@ router.post('/:id/trigger', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Schedule not found' });
     }
 
-    const orgId = (req as any).organizationId;
+    const orgId = req.organizationId;
     if (existing.organization_id !== orgId) {
       return res.status(403).json({ error: 'Access denied' });
     }

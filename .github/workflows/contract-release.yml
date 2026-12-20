@@ -1,3 +1,4 @@
+# Documented in contracts/MAINTENANCE_GUIDE.md ("Contract Release Workflow").
 name: Publish contracts
 
 on:
@@ -15,14 +16,85 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Builds, attests and publishes one release per contract.
   release-contract:
-    name: Compile Stellar smart contract for production and create release
+    name: Release ${{ matrix.package }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - asset_path_payment
+          - bulk_payment
+          - cross_asset_payment
+          - milestone_escrow
+          - orgusd
+          - revenue_split
+          - smart_wallet
+          - vesting_escrow
     uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@2ff8e0a5a122981b534bfc76851d26d74905c1cc
     with:
       release_name: ${{ github.ref_name }}
-      release_description: "Scaffold contract release"
-      home_domain: "your-domain.dev"
-      relative_path: "contracts/..."
-      package: "..."
+      release_description: "PayD ${{ matrix.package }} contract"
+      package: ${{ matrix.package }}
     secrets:
       release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Hashes the published assets themselves (not a rebuild), so the notes always
+  # describe the exact bytes that users download.
+  release-notes:
+    name: Publish WASM checksums and sizes
+    needs: release-contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add checksum tables to the release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_NAME: ${{ github.ref_name }}
+          PACKAGES: >-
+            asset_path_payment bulk_payment cross_asset_payment milestone_escrow
+            orgusd revenue_split smart_wallet vesting_escrow
+        run: |
+          set -euo pipefail
+          mkdir -p dist/all
+          gh release list --limit 1000 --json tagName > dist/releases.json
+
+          for package in $PACKAGES; do
+            # The build workflow tags releases <name>_<package>[_pkg<version>]_cli<version>.
+            tag=$(jq -r --arg name "$RELEASE_NAME" --arg package "$package" '
+              [.[].tagName
+                | select(startswith($name + "_" + $package + "_pkg")
+                      or startswith($name + "_" + $package + "_cli"))]
+              | first // empty' dist/releases.json)
+            if [ -z "$tag" ]; then
+              echo "::error::No release found for $package"
+              exit 1
+            fi
+            gh release download "$tag" --pattern '*.wasm' --dir "dist/$package"
+            {
+              echo "PayD \`$package\` contract, part of release \`$RELEASE_NAME\`."
+              echo
+              bash scripts/wasm_release_notes.sh "dist/$package"
+            } > "dist/$package.md"
+            gh release edit "$tag" --notes-file "dist/$package.md"
+            cp "dist/$package"/*.wasm dist/all/
+          done
+
+          {
+            bash scripts/wasm_release_notes.sh dist/all dist/SHA256SUMS
+            echo
+            echo "Verify downloaded files with \`sha256sum --check SHA256SUMS\`."
+          } > dist/notes.md
+          cat dist/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+          # Re-running this job updates the existing release instead of failing.
+          if gh release view "$RELEASE_NAME" > /dev/null 2>&1; then
+            gh release edit "$RELEASE_NAME" --notes-file dist/notes.md
+            gh release upload "$RELEASE_NAME" dist/all/*.wasm dist/SHA256SUMS --clobber
+          else
+            gh release create "$RELEASE_NAME" dist/all/*.wasm dist/SHA256SUMS \
+              --verify-tag --latest --title "$RELEASE_NAME" --notes-file dist/notes.md
+          fi

@@ -1,10 +1,11 @@
+//! Linear token vesting with cliff, beneficiary transfers, and clawback controls.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 use soroban_sdk::{
     Address, Env, String, contract, contracterror, contractevent, contractimpl, contracttype, token,
 };
 
-// ── Errors ────────────────────────────────────────────────────────────────────
+// â”€â”€ Errors â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -19,13 +20,13 @@ pub enum ContractError {
     InvalidAmount = 5,
     /// Grant has already been revoked or is inactive.
     AlreadyRevoked = 6,
-    /// Contract is paused — claim and clawback operations are suspended.
+    /// Contract is paused â€” claim and clawback operations are suspended.
     ContractPaused = 7,
     /// Operation already processed in this ledger sequence.
     LedgerReplayDetected = 8,
     /// Vesting grant is no longer active (required for beneficiary transfer).
     GrantInactive = 9,
-    /// Same admin address supplied — no change required.
+    /// Same admin address supplied â€” no change required.
     SameAdmin = 10,
     /// Clawback amount must be positive.
     InvalidClawbackAmount = 11,
@@ -39,17 +40,31 @@ pub enum ContractError {
     InvariantViolation = 15,
     /// New beneficiary is the same as the current beneficiary.
     SameBeneficiary = 16,
-    /// start_time of zero is rejected — it almost certainly indicates a missing field.
+    /// start_time of zero is rejected â€” it almost certainly indicates a missing field.
     InvalidStartTime = 17,
     /// duration_seconds must be greater than zero.
     ZeroDuration = 18,
+    /// No pending beneficiary transfer to accept or cancel.
+    TransferNotInitiated = 19,
+    /// A beneficiary transfer is already pending; cancel it first.
+    TransferAlreadyPending = 20,
+    /// No pending admin transfer to accept or cancel.
+    NoPendingAdminTransfer = 21,
+    /// Proposed admin does not match the caller.
+    NotProposedAdmin = 22,
+    /// Ledger timestamp observed by a fund-moving call is behind the last recorded value.
+    TimestampRegression = 23,
+    /// Pending admin transfer proposal has passed its expiry ledger.
+    AdminTransferExpired = 24,
+    InvalidDestination = 25,
 }
 
-// ── Events ────────────────────────────────────────────────────────────────────
+// â”€â”€ Events â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /// Emitted when the vesting escrow is successfully funded and configured.
 #[contractevent]
 pub struct VestingInitializedEvent {
+    #[topic]
     pub beneficiary: Address,
     pub token: Address,
     pub total_amount: i128,
@@ -63,6 +78,7 @@ pub struct VestingInitializedEvent {
 /// Emitted when the beneficiary successfully claims vested tokens.
 #[contractevent]
 pub struct TokensClaimedEvent {
+    #[topic]
     pub beneficiary: Address,
     pub amount: i128,
     pub total_claimed: i128,
@@ -71,6 +87,7 @@ pub struct TokensClaimedEvent {
 /// Emitted when the clawback admin terminates the grant early (full clawback).
 #[contractevent]
 pub struct ClawbackExecutedEvent {
+    #[topic]
     pub clawback_admin: Address,
     pub unvested_returned: i128,
     pub vested_remaining: i128,
@@ -79,6 +96,7 @@ pub struct ClawbackExecutedEvent {
 /// Emitted when the clawback admin executes a partial clawback.
 #[contractevent]
 pub struct PartialClawbackExecutedEvent {
+    #[topic]
     pub clawback_admin: Address,
     pub clawback_amount: i128,
     pub remaining_total: i128,
@@ -87,18 +105,62 @@ pub struct PartialClawbackExecutedEvent {
 /// Emitted when the beneficiary address is transferred to a new account.
 #[contractevent]
 pub struct BeneficiaryTransferredEvent {
+    #[topic]
     pub old_beneficiary: Address,
     pub new_beneficiary: Address,
+}
+
+/// Emitted when a beneficiary transfer is initiated (two-phase flow).
+#[contractevent]
+pub struct TransferInitiatedEvent {
+    pub old_beneficiary: Address,
+    pub new_beneficiary: Address,
+}
+
+/// Emitted when the new beneficiary accepts a pending transfer.
+#[contractevent]
+pub struct TransferAcceptedEvent {
+    pub old_beneficiary: Address,
+    pub new_beneficiary: Address,
+}
+
+/// Emitted when a pending beneficiary transfer is cancelled.
+#[contractevent]
+pub struct TransferCancelledEvent {
+    pub old_beneficiary: Address,
+    pub cancelled_beneficiary: Address,
 }
 
 /// Emitted when the vesting schedule duration is extended.
 #[contractevent]
 pub struct VestingScheduleExtendedEvent {
+    #[topic]
     pub clawback_admin: Address,
     pub previous_duration: u64,
     pub new_duration: u64,
     pub previous_end: u64,
     pub new_end: u64,
+}
+
+/// Emitted when a two-step admin transfer is proposed.
+#[contractevent]
+pub struct AdminTransferProposedEvent {
+    pub current_admin: Address,
+    pub proposed_admin: Address,
+}
+
+/// Emitted when the proposed admin accepts the transfer.
+#[contractevent]
+pub struct AdminTransferAcceptedEvent {
+    pub old_admin: Address,
+    pub new_admin: Address,
+}
+
+/// Emitted when the current admin cancels a pending transfer.
+#[contractevent]
+pub struct AdminTransferCancelledEvent {
+    pub admin: Address,
+    pub cancelled_admin: Address,
 }
 
 /// Emitted when the contract is paused or unpaused (circuit breaker).
@@ -116,7 +178,7 @@ pub struct ContractUpgradedEvent {
     pub new_version: u32,
 }
 
-// ── Storage types ─────────────────────────────────────────────────────────────
+// â”€â”€ Storage types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[contracttype]
 #[derive(Clone)]
@@ -157,20 +219,40 @@ pub enum DataKey {
     Paused,
     /// Contract version for upgrade tracking.
     Version,
+    /// Pending new beneficiary address for two-phase transfer.
+    PendingBeneficiaryTransfer,
+    /// Pending new admin address for two-step admin transfer.
+    PendingAdmin,
+    /// State version for migration tracking.
+    StateVersion,
+    /// Last ledger timestamp observed before a fund-moving call (monotonicity guard).
+    LastObservedTimestamp,
 }
 
 const PERSISTENT_TTL_THRESHOLD: u32 = 20_000;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 120_000;
 const BASIS_POINTS_DENOMINATOR: u32 = 10_000;
+const STATE_VERSION: u32 = 1;
+/// Ledgers a pending admin-transfer proposal is valid for (~1 day at 5 s/ledger).
+pub const ADMIN_TRANSFER_EXPIRY_LEDGERS: u32 = 17_280;
 
-// ── Contract ──────────────────────────────────────────────────────────────────
+/// Stored under [`DataKey::PendingAdmin`] for two-step admin transfer with expiry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct PendingAdminTransfer {
+    pub proposed: Address,
+    pub expires_after_ledger: u32,
+}
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// â”€â”€ Contract â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[contract]
 pub struct VestingContract;
 
 #[contractimpl]
 impl VestingContract {
-    // ── SEP-0034 Contract Metadata (Issue #263) ───────────────────────────
+    // â”€â”€ SEP-0034 Contract Metadata (Issue #263) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Returns the human-readable contract name (SEP-0034).
     pub fn name(env: Env) -> String {
@@ -179,7 +261,7 @@ impl VestingContract {
 
     /// Returns the contract version string (SEP-0034).
     pub fn version(env: Env) -> String {
-        String::from_str(&env, env!("CARGO_PKG_VERSION"))
+        String::from_str(&env, VERSION)
     }
 
     /// Returns the contract author / organization (SEP-0034).
@@ -187,7 +269,7 @@ impl VestingContract {
         String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
     }
 
-    // ── Initialization ────────────────────────────────────────────────────
+    // â”€â”€ Initialization â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Funds and initializes the vesting escrow.
     ///
@@ -198,6 +280,11 @@ impl VestingContract {
     /// The `admin` address has governance rights (pause, set_admin, bump_ttl).
     /// The `clawback_admin` has operational rights (clawback, partial_clawback,
     /// extend_vesting, transfer_beneficiary).
+    ///
+    /// ### Token Handling (Issue #2081)
+    /// - Failed `token::Client::transfer` calls abort atomically, leaving state unchanged.
+    /// - `claim` and `clawback` update state and ledger replay guards before transferring.
+    /// - Assumes standard SEP-41 1:1 transfers; fee-on-transfer tokens are not supported.
     pub fn initialize(
         e: Env,
         funder: Address,
@@ -213,6 +300,8 @@ impl VestingContract {
         if e.storage().persistent().has(&DataKey::Config) {
             return Err(ContractError::AlreadyInitialized);
         }
+
+        Self::check_state_version(&e);
 
         funder.require_auth();
 
@@ -265,7 +354,7 @@ impl VestingContract {
         Ok(())
     }
 
-    // ── Admin governance ──────────────────────────────────────────────────
+    // â”€â”€ Admin governance â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Transfers administrative control to a new admin address.
     ///
@@ -302,7 +391,131 @@ impl VestingContract {
             .ok_or(ContractError::NotInitialized)
     }
 
-    // ── Emergency pause (circuit breaker) ─────────────────────────────────
+    /// Proposes a new admin for two-step transfer with expiry.
+    ///
+    /// Only the current admin may call this. The proposed admin must call
+    /// `accept_admin_transfer` within `ADMIN_TRANSFER_EXPIRY_LEDGERS` ledgers.
+    /// Proposing the current admin returns `SameAdmin`. Replaces any prior
+    /// pending proposal and resets the expiry clock.
+    pub fn propose_admin_transfer(env: Env, new_admin: Address) -> Result<(), ContractError> {
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)?;
+        admin.require_auth();
+
+        if admin == new_admin {
+            return Err(ContractError::SameAdmin);
+        }
+
+        let record = PendingAdminTransfer {
+            proposed: new_admin.clone(),
+            expires_after_ledger: env
+                .ledger()
+                .sequence()
+                .saturating_add(ADMIN_TRANSFER_EXPIRY_LEDGERS),
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::PendingAdmin, &record);
+        env.storage().persistent().extend_ttl(
+            &DataKey::PendingAdmin,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+
+        AdminTransferProposedEvent {
+            current_admin: admin,
+            proposed_admin: new_admin,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Accepts a pending admin transfer.
+    ///
+    /// Only the proposed admin may call this (no extra argument — the proposed
+    /// address is read from storage). Returns `AdminTransferExpired` if the
+    /// proposal has passed its expiry ledger.
+    pub fn accept_admin_transfer(env: Env) -> Result<(), ContractError> {
+        let record: PendingAdminTransfer = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(ContractError::NoPendingAdminTransfer)?;
+
+        if env.ledger().sequence() > record.expires_after_ledger {
+            return Err(ContractError::AdminTransferExpired);
+        }
+
+        record.proposed.require_auth();
+
+        let old_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)?;
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Admin, &record.proposed);
+        env.storage().persistent().remove(&DataKey::PendingAdmin);
+        Self::bump_config_ttl(&env);
+
+        AdminTransferAcceptedEvent {
+            old_admin,
+            new_admin: record.proposed,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Cancels a pending admin transfer.
+    ///
+    /// Only the current admin may call this. Returns `NoPendingAdminTransfer`
+    /// when there is no pending proposal to cancel.
+    pub fn cancel_admin_transfer(env: Env) -> Result<(), ContractError> {
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)?;
+        admin.require_auth();
+
+        let record: PendingAdminTransfer = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(ContractError::NoPendingAdminTransfer)?;
+
+        env.storage().persistent().remove(&DataKey::PendingAdmin);
+
+        AdminTransferCancelledEvent {
+            admin,
+            cancelled_admin: record.proposed,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Returns the pending admin address, or `None` if no transfer is pending or
+    /// the proposal has expired.
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
+        let record: PendingAdminTransfer = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingAdmin)?;
+        if env.ledger().sequence() > record.expires_after_ledger {
+            return None;
+        }
+        Some(record.proposed)
+    }
+
+    // â”€â”€ Emergency pause (circuit breaker) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Pause or unpause the contract.
     ///
@@ -333,7 +546,7 @@ impl VestingContract {
             .unwrap_or(false)
     }
 
-    // ── Contract Upgrade / Version Management ──────────────────────────────
+    // â”€â”€ Contract Upgrade / Version Management â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Returns the current contract version.
     pub fn get_version(env: Env) -> u32 {
@@ -378,13 +591,22 @@ impl VestingContract {
         Ok(())
     }
 
-    // ── Claim ─────────────────────────────────────────────────────────────
+    // â”€â”€ Claim â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Claims all currently vested and unclaimed tokens for the beneficiary.
     ///
     /// The beneficiary must authorize the call. If no new tokens have vested,
     /// the function is a no-op.
     pub fn claim(e: Env) -> Result<(), ContractError> {
+        Self::claim_internal(e, None)
+    }
+
+    /// The beneficiary authorizes delivery to the chosen destination.
+    pub fn claim_to(e: Env, destination: Address) -> Result<(), ContractError> {
+        Self::claim_internal(e, Some(destination))
+    }
+
+    fn claim_internal(e: Env, destination: Option<Address>) -> Result<(), ContractError> {
         Self::require_not_paused(&e)?;
 
         let mut config: VestingConfig = e
@@ -394,8 +616,13 @@ impl VestingContract {
             .ok_or(ContractError::NotInitialized)?;
 
         config.beneficiary.require_auth();
+        let destination = destination.unwrap_or_else(|| config.beneficiary.clone());
+        if destination == e.current_contract_address() {
+            return Err(ContractError::InvalidDestination);
+        }
 
         Self::require_unique_ledger(&e, &DataKey::LastClaimLedger)?;
+        Self::require_monotonic_timestamp(&e)?;
 
         let vested = Self::calc_vested(&e, &config);
         let claimable = Self::calc_claimable(vested, config.claimed_amount);
@@ -411,7 +638,7 @@ impl VestingContract {
         let client = token::Client::new(&e, &config.token);
         client.transfer(
             &e.current_contract_address(),
-            &config.beneficiary,
+            &destination,
             &claimable,
         );
 
@@ -424,7 +651,7 @@ impl VestingContract {
         Ok(())
     }
 
-    // ── Full clawback ─────────────────────────────────────────────────────
+    // â”€â”€ Full clawback â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Terminates future vesting and returns unvested tokens to the clawback admin.
     ///
@@ -446,6 +673,7 @@ impl VestingContract {
         if !config.is_active {
             return Err(ContractError::AlreadyRevoked);
         }
+        Self::require_monotonic_timestamp(&e)?;
 
         let vested = Self::calc_vested(&e, &config);
         let vested_floor = Self::max_i128(vested, config.claimed_amount);
@@ -476,7 +704,7 @@ impl VestingContract {
         Ok(())
     }
 
-    // ── Partial clawback ──────────────────────────────────────────────────
+    // â”€â”€ Partial clawback â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Clawback a specific amount of unvested tokens without terminating the grant.
     ///
@@ -485,6 +713,7 @@ impl VestingContract {
     /// what has already been claimed. Requires the clawback admin to authorize.
     pub fn partial_clawback(env: Env, amount: i128) -> Result<(), ContractError> {
         Self::require_not_paused(&env)?;
+        Self::require_unique_ledger(&env, &DataKey::LastClawbackLedger)?;
 
         let mut config: VestingConfig = env
             .storage()
@@ -533,7 +762,7 @@ impl VestingContract {
         Ok(())
     }
 
-    // ── Vesting schedule extension ────────────────────────────────────────
+    // â”€â”€ Vesting schedule extension â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Extends the vesting duration by `additional_seconds`.
     ///
@@ -580,9 +809,10 @@ impl VestingContract {
         Ok(())
     }
 
-    // ── Read-only accessors ───────────────────────────────────────────────
+    // â”€â”€ Read-only accessors â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Returns the amount that has vested at the current ledger timestamp.
+    #[allow(clippy::expect_used)]
     pub fn get_vested_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -593,6 +823,7 @@ impl VestingContract {
     }
 
     /// Returns the amount that is vested and not yet claimed.
+    #[allow(clippy::expect_used)]
     pub fn get_claimable_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -604,6 +835,7 @@ impl VestingContract {
     }
 
     /// Returns the current escrow configuration.
+    #[allow(clippy::expect_used)]
     pub fn get_config(e: Env) -> VestingConfig {
         let config: VestingConfig = e
             .storage()
@@ -617,6 +849,7 @@ impl VestingContract {
     ///
     /// This includes vested-but-unclaimed tokens and, while the grant is active,
     /// future unvested tokens. It never returns a negative value.
+    #[allow(clippy::expect_used)]
     pub fn get_locked_amount(e: Env) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -627,6 +860,7 @@ impl VestingContract {
     }
 
     /// Returns the vested amount at an arbitrary timestamp without changing state.
+    #[allow(clippy::expect_used)]
     pub fn preview_vested_amount(e: Env, timestamp: u64) -> i128 {
         let config: VestingConfig = e
             .storage()
@@ -637,6 +871,7 @@ impl VestingContract {
     }
 
     /// Returns current vesting progress in basis points where 10_000 is 100%.
+    #[allow(clippy::expect_used)]
     pub fn get_vesting_progress_bps(e: Env) -> u32 {
         let config: VestingConfig = e
             .storage()
@@ -648,6 +883,7 @@ impl VestingContract {
     }
 
     /// Returns a compact read-only snapshot of the current escrow state.
+    #[allow(clippy::expect_used)]
     pub fn get_vesting_snapshot(e: Env) -> VestingSnapshot {
         let config: VestingConfig = e
             .storage()
@@ -671,7 +907,7 @@ impl VestingContract {
         }
     }
 
-    // ── Beneficiary management ────────────────────────────────────────────
+    // â”€â”€ Beneficiary management â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Transfers the vesting grant to a new beneficiary address. Only the
     /// `clawback_admin` may call this (e.g. to handle account migration).
@@ -706,7 +942,136 @@ impl VestingContract {
         Ok(())
     }
 
-    // ── TTL management ────────────────────────────────────────────────────
+    /// Initiates a two-phase beneficiary transfer. Only the current
+    /// beneficiary or the contract admin may call this.  The caller
+    /// passes their address for authentication; the contract verifies
+    /// it matches either the current beneficiary or the admin.
+    /// The new beneficiary must call `accept_beneficiary_transfer` to finalize.
+    ///
+    /// While a transfer is pending, no new transfer may be initiated
+    /// (`TransferAlreadyPending`). The current beneficiary may cancel
+    /// at any time via `cancel_beneficiary_transfer`.
+    pub fn initiate_beneficiary_transfer(
+        e: Env,
+        caller: Address,
+        new_beneficiary: Address,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+
+        let config: VestingConfig = e
+            .storage()
+            .persistent()
+            .get(&DataKey::Config)
+            .ok_or(ContractError::NotInitialized)?;
+
+        let admin: Address = e
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)?;
+
+        if caller != config.beneficiary && caller != admin {
+            return Err(ContractError::Unauthorized);
+        }
+
+        if new_beneficiary == config.beneficiary {
+            return Err(ContractError::SameBeneficiary);
+        }
+
+        if !config.is_active {
+            return Err(ContractError::GrantInactive);
+        }
+
+        if e.storage()
+            .persistent()
+            .has(&DataKey::PendingBeneficiaryTransfer)
+        {
+            return Err(ContractError::TransferAlreadyPending);
+        }
+
+        e.storage()
+            .persistent()
+            .set(&DataKey::PendingBeneficiaryTransfer, &new_beneficiary);
+        Self::bump_config_ttl(&e);
+
+        TransferInitiatedEvent {
+            old_beneficiary: config.beneficiary,
+            new_beneficiary,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
+    /// Finalizes a pending beneficiary transfer.  The new beneficiary must
+    /// authorize this call.  After acceptance the vesting grant is fully
+    /// transferred and the pending state is cleared.
+    pub fn accept_beneficiary_transfer(e: Env) -> Result<(), ContractError> {
+        let pending: Address = e
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingBeneficiaryTransfer)
+            .ok_or(ContractError::TransferNotInitiated)?;
+
+        pending.require_auth();
+
+        let mut config: VestingConfig = e
+            .storage()
+            .persistent()
+            .get(&DataKey::Config)
+            .ok_or(ContractError::NotInitialized)?;
+
+        if !config.is_active {
+            return Err(ContractError::GrantInactive);
+        }
+
+        let old_beneficiary = config.beneficiary.clone();
+        config.beneficiary = pending.clone();
+        e.storage().persistent().set(&DataKey::Config, &config);
+        e.storage()
+            .persistent()
+            .remove(&DataKey::PendingBeneficiaryTransfer);
+        Self::bump_config_ttl(&e);
+
+        TransferAcceptedEvent {
+            old_beneficiary,
+            new_beneficiary: pending,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
+    /// Cancels a pending beneficiary transfer.  Only the current beneficiary
+    /// may call this.  The pending state is cleared and the grant remains
+    /// with the current beneficiary.
+    pub fn cancel_beneficiary_transfer(e: Env) -> Result<(), ContractError> {
+        let pending: Address = e
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingBeneficiaryTransfer)
+            .ok_or(ContractError::TransferNotInitiated)?;
+
+        let config: VestingConfig = e
+            .storage()
+            .persistent()
+            .get(&DataKey::Config)
+            .ok_or(ContractError::NotInitialized)?;
+
+        config.beneficiary.require_auth();
+
+        e.storage()
+            .persistent()
+            .remove(&DataKey::PendingBeneficiaryTransfer);
+        Self::bump_config_ttl(&e);
+
+        TransferCancelledEvent {
+            old_beneficiary: config.beneficiary,
+            cancelled_beneficiary: pending,
+        }
+        .publish(&e);
+        Ok(())
+    }
+
+    // â”€â”€ TTL management â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// Extends TTL for the vesting configuration and admin entries.
     /// Only the admin may call this.
@@ -737,7 +1102,7 @@ impl VestingContract {
             .unwrap_or(0)
     }
 
-    // ── Private helpers ───────────────────────────────────────────────────
+    // â”€â”€ Private helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     fn calc_vested(e: &Env, config: &VestingConfig) -> i128 {
         Self::calc_vested_at(e.ledger().timestamp(), config)
@@ -830,6 +1195,24 @@ impl VestingContract {
         Ok(())
     }
 
+    fn require_monotonic_timestamp(e: &Env) -> Result<u64, ContractError> {
+        let now = e.ledger().timestamp();
+        let last: u64 = e
+            .storage()
+            .instance()
+            .get(&DataKey::LastObservedTimestamp)
+            .unwrap_or(0);
+        if now < last {
+            return Err(ContractError::TimestampRegression);
+        }
+        if now > last {
+            e.storage()
+                .instance()
+                .set(&DataKey::LastObservedTimestamp, &now);
+        }
+        Ok(now)
+    }
+
     fn require_not_paused(env: &Env) -> Result<(), ContractError> {
         let paused: bool = env
             .storage()
@@ -839,6 +1222,61 @@ impl VestingContract {
         if paused {
             return Err(ContractError::ContractPaused);
         }
+        Ok(())
+    }
+
+    pub(crate) fn check_state_version(e: &Env) {
+        let version: u32 = e
+            .storage()
+            .persistent()
+            .get(&DataKey::StateVersion)
+            .unwrap_or(0);
+        if version < STATE_VERSION {
+            // Perform any version-specific migrations here in the future
+            e.storage()
+                .persistent()
+                .set(&DataKey::StateVersion, &STATE_VERSION);
+            e.storage().persistent().extend_ttl(
+                &DataKey::StateVersion,
+                PERSISTENT_TTL_THRESHOLD,
+                PERSISTENT_TTL_EXTEND_TO,
+            );
+        }
+    }
+
+    /// Admin-only state migration entrypoint (Issue #1755).
+    ///
+    /// Advances the stored `StateVersion` to `to_version`, running any
+    /// version-specific data transformations in between.  Callers must be
+    /// the contract admin.  Downgrades (to_version ≤ current) are rejected
+    /// because rewinding schema changes would corrupt state.
+    pub fn migrate(env: Env, to_version: u32) -> Result<(), ContractError> {
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)?;
+        admin.require_auth();
+        let current: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::StateVersion)
+            .unwrap_or(0);
+        if to_version <= current {
+            return Err(ContractError::Unauthorized);
+        }
+        assert!(
+            to_version <= STATE_VERSION,
+            "migrate: to_version exceeds compiled STATE_VERSION"
+        );
+        env.storage()
+            .persistent()
+            .set(&DataKey::StateVersion, &to_version);
+        env.storage().persistent().extend_ttl(
+            &DataKey::StateVersion,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
         Ok(())
     }
 
@@ -860,3 +1298,13 @@ mod test;
 
 #[cfg(test)]
 mod test_escrow_logic;
+
+#[cfg(test)]
+mod test_fuzz;
+
+#[cfg(test)]
+mod test_race_conditions;
+
+#[cfg(test)]
+mod test_upgrade;
+

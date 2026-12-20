@@ -4,6 +4,7 @@ import {
   EmailSendResult,
 } from './emailProvider.interface.js';
 import logger from '../../utils/logger.js';
+import { emailDeliveryTracking } from '../emailDeliveryTrackingService.js';
 
 export class SendGridEmailProvider implements IEmailProvider {
   private apiKey: string;
@@ -17,6 +18,16 @@ export class SendGridEmailProvider implements IEmailProvider {
 
   async send(message: EmailMessage): Promise<EmailSendResult> {
     try {
+      const suppression = await emailDeliveryTracking.checkSuppression(message.to);
+      if (suppression.suppressed) {
+        emailDeliveryTracking.recordSuppressedSendBlocked(message.to, suppression);
+        return {
+          success: false,
+          suppressed: true,
+          error: `Email address is suppressed (${suppression.eventType || 'suppressed'})`,
+        };
+      }
+
       const response = await fetch(this.apiUrl, {
         method: 'POST',
         headers: {
@@ -67,6 +78,10 @@ export class SendGridEmailProvider implements IEmailProvider {
 
       // SendGrid returns 202 with empty body, message ID in header
       const messageId = response.headers.get('X-Message-Id') || undefined;
+
+      if (messageId) {
+        await emailDeliveryTracking.trackEmailSent(messageId, message.to, 'sendgrid');
+      }
 
       logger.info('Email sent successfully via SendGrid', {
         provider: 'sendgrid',

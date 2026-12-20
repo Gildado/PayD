@@ -44,6 +44,34 @@ Jane,Smith,jane@example.com,GA3FCUM5BQJY64JGGOFLBOV6BHQ3TGTZGWX3F4GUCQUWFDT3KTJM
     expect(employeeService.create).toHaveBeenCalledTimes(2);
   });
 
+  it('validates every row in dry-run mode without writing to the database', async () => {
+    const csvContent = `first_name,last_name,email,wallet_address,base_salary,base_currency
+John,Doe,john@example.com,GA3FCUM5BQJY64JGGOFLBOV6BHQ3TGTZGWX3F4GUCQUWFDT3KTJMFQUE,5000,USDC
+Jane,,jane@example.com,INVALID_WALLET,-100,XLM`;
+
+    const result = await csvPayrollImportService.processCsv(mockOrganizationId, csvContent, true);
+
+    expect(result.totalRows).toBe(2);
+    expect(result.successCount).toBe(1);
+    expect(result.errorCount).toBe(1);
+    expect(result.rows).toEqual([
+      { row: 2, email: 'john@example.com', status: 'valid', errors: [] },
+      {
+        row: 3,
+        email: 'jane@example.com',
+        status: 'invalid',
+        errors: expect.arrayContaining([
+          'Invalid Stellar wallet address',
+          'Salary cannot be negative',
+          'Missing required fields: first_name, last_name, and email are mandatory',
+        ]),
+      },
+    ]);
+    expect(pool.connect).not.toHaveBeenCalled();
+    expect(employeeService.create).not.toHaveBeenCalled();
+    expect(mockClient.query).not.toHaveBeenCalled();
+  });
+
   it('should report errors for invalid rows', async () => {
     const csvContent = `first_name,last_name,email,wallet_address,base_salary,base_currency
 John,Doe,john@example.com,INVALID_WALLET,5000,USDC
@@ -93,9 +121,9 @@ Jane,Smith,jane@example.com,INVALID_WALLET,3000,XLM`;
       'latin1'
     );
 
-    await expect(
-      csvPayrollImportService.processCsv(mockOrganizationId, latin1Csv)
-    ).rejects.toThrow('Unsupported CSV encoding: only UTF-8 encoded files are supported.');
+    await expect(csvPayrollImportService.processCsv(mockOrganizationId, latin1Csv)).rejects.toThrow(
+      'Unsupported CSV encoding: only UTF-8 encoded files are supported.'
+    );
 
     expect(pool.connect).not.toHaveBeenCalled();
     expect(employeeService.create).not.toHaveBeenCalled();

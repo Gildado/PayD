@@ -11,6 +11,8 @@ This guide documents maintenance procedures and best practices for PayD smart co
 4. [Performance Optimization](#performance-optimization)
 5. [Documentation Standards](#documentation-standards)
 6. [CI/CD Pipeline](#cicd-pipeline)
+   - [Contract Release Workflow](#contract-release-workflow)
+7. [Emergency Pause Drill](#emergency-pause-drill)
 
 ---
 
@@ -410,6 +412,128 @@ echo "✅ All pre-commit checks passed!"
 exit 0
 ```
 
+### Contract Release Workflow
+
+`.github/workflows/contract-release.yml` runs when a `v*` tag is pushed:
+
+1. `release-contract` builds each of the 8 production contracts with the pinned `soroban-build-workflow`. Every contract gets its own attested release, tagged `<tag>_<contract>_pkg<version>_cli<version>`.
+2. `release-notes` downloads the published `.wasm` files and runs `scripts/wasm_release_notes.sh` on them. It adds a table with the size and SHA-256 of each WASM to every contract release, and creates one combined release for `<tag>` with all WASMs, the full table and a `SHA256SUMS` file.
+
+The second job runs only when all contracts were published. It can be re-run on its own.
+
+To check a release locally:
+
+```bash
+gh release download v1.2.3 --dir release && cd release
+sha256sum --check SHA256SUMS
+
+# Print the same table as the release notes (from the repository root)
+./scripts/wasm_release_notes.sh path/to/release
+```
+
+When adding a contract, add it to both the `matrix` and `PACKAGES` in the workflow. `tests/contract-release-notes.test.mjs` fails if they differ from the list in `scripts/verify_contract.sh`.
+
+---
+
+## Emergency Pause Drill
+
+Run this drill on testnet every quarter, and after any change to a contract's pause logic or admin. The goal is that anyone on call can pause every contract quickly.
+
+### What can be paused
+
+| Contract | Blocked while paused | Still available |
+|---|---|---|
+| `bulk_payment` | Executing and scheduling batches, `check_and_refund` | `cancel_scheduled_batch`, admin functions |
+| `cross_asset_payment` | All payment operations, including refunds | Admin functions |
+| `asset_path_payment` | Starting, completing and failing payments, `withdraw` | Admin functions |
+| `milestone_escrow` | Creating, approving, releasing and cancelling escrows | Admin functions |
+| `revenue_split` | `distribute` | Admin functions, including `update_recipients` |
+| `vesting_escrow` | `claim`, `clawback`, `partial_clawback` | Beneficiary transfers, `extend_vesting`, admin functions |
+
+`orgusd` and `smart_wallet` have **no pause**. In an incident, use `freeze` on the affected `orgusd` accounts.
+
+### Checklist
+
+**Prepare**
+
+- [ ] Name a drill lead, an operator who runs the script, and a person for communications
+- [ ] List the testnet contract IDs in a file, one `name=CONTRACT_ID` per line
+- [ ] Confirm the operator's Stellar CLI identity is the admin of every listed contract and has XLM for fees
+- [ ] Do a dry run and review the printed commands
+
+**Communicate before**
+
+- [ ] Tell the engineering and support channels when the drill starts, how long it should take, and that it is testnet only
+- [ ] Tell any partners who use the testnet contracts
+- [ ] Draft the status page message you would publish in a real incident: what is paused, what users will notice, when the next update comes
+
+**Run**
+
+- [ ] Lead announces the start and notes the time
+- [ ] Operator runs the drill; every `pause` row shows `PASS`
+- [ ] Every `unpause` row shows `PASS` and the script exits with `0`
+- [ ] Run `--action status` and confirm every contract shows `paused=false`
+
+**Communicate after**
+
+- [ ] Announce the end of the drill and that all contracts are active again
+- [ ] Tell partners that testnet is back to normal
+
+**Follow up**
+
+- [ ] Add the results to the [drill log](#drill-log)
+- [ ] Open an issue for every failure or slow step
+- [ ] Check that the on-call contacts and the [incident steps](MAINNET_DEPLOYMENT_RUNBOOK.md#scenario-3-critical-security-issue-post-deployment) are still correct
+
+### Running the script
+
+```bash
+# drill.env
+# bulk_payment=C...
+# revenue_split=C...
+
+# Print the commands without contacting the network
+./scripts/pause_drill.sh --source-account drill-admin --contracts-file drill.env --dry-run
+
+# Pause, verify, unpause and verify every contract
+./scripts/pause_drill.sh --source-account drill-admin --contracts-file drill.env --report results.md
+
+# One step at a time
+./scripts/pause_drill.sh --action pause   --source-account drill-admin --contracts-file drill.env
+./scripts/pause_drill.sh --action status  --source-account drill-admin --contracts-file drill.env
+./scripts/pause_drill.sh --action unpause --source-account drill-admin --contracts-file drill.env
+```
+
+How it behaves:
+
+- It accepts test networks only. For a real incident on mainnet, follow the runbook.
+- It will not start a drill if any contract is already paused, so it cannot lift a real pause.
+- The on-chain `is_paused` value decides each result. If a transaction times out, the script checks the value and tries again, up to three times.
+- If one contract fails, the others are still processed. Any contract that may still be paused is listed at the end.
+- All listed contracts must share one admin. Run it once per admin otherwise.
+
+### Drill log
+
+#### 2026-12-17, testnet
+
+All 6 pausable contracts were paused, verified, unpaused and verified again. The script exited with `0`. The contracts were fresh deployments built from this repository, with a throwaway admin account.
+
+| Contract | Contract ID | Pause | Unpause |
+|---|---|---|---|
+| `asset_path_payment` | `CAHLATHQHSV7ICFFAYAYVDZX6YMZ5QPDHR3QQW74TGMORTRINJZ4LKN5` | PASS, 58 s | PASS, 68 s |
+| `bulk_payment` | `CASFUF7MNGYTJ54PWST6MLVDVSGOSRCMRWHEUSG5UBYJEFZMA4QJGEHJ` | PASS, 67 s | PASS, 11 s |
+| `cross_asset_payment` | `CDFMKJVWUEQKLSKKABKN4X5E743LD6FZXINHA36OYCBF5BZNV4OYBR52` | PASS, 22 s | PASS, 68 s |
+| `milestone_escrow` | `CBHT5Z3EPPCKD5TS5KV4DAPYDLYXPYERD7XPFDDODWQ5B6PJEL4Z2CML` | PASS, 70 s | PASS, 71 s |
+| `revenue_split` | `CAWRDDXVRM7CI33ZFFLYPOCHPHYX3W63CMVSNFUQ4QB5TVOWYT5BVTNQ` | PASS, 16 s | PASS (attempt 2), 92 s |
+| `vesting_escrow` | `CDP462HDX2Y7FMXRTI4U7J5DOEMI2O7BOEYBVEXTDSQOOWVLOUOAABAK` | PASS, 50 s | PASS (attempt 2), 324 s |
+
+Findings:
+
+- Pausing all six contracts took 283 seconds. The public testnet RPC was overloaded, and 7 of the 12 steps saw at least one timeout or error.
+- Five of those steps had in fact succeeded on-chain, which `is_paused` confirmed without a second transaction. The other two needed a second attempt.
+- Use a dedicated RPC provider for mainnet, so an incident does not depend on a shared public endpoint.
+- The communication steps were not exercised in this run. Include them in the next team drill.
+
 ---
 
 ## Maintenance Checklist
@@ -430,6 +554,7 @@ exit 0
 - [ ] Refactoring opportunities
 - [ ] Architecture review
 - [ ] Upgrade Soroban SDK
+- [ ] Run the [emergency pause drill](#emergency-pause-drill) on testnet
 
 ---
 
@@ -488,5 +613,4 @@ For questions or issues, please:
 **Last Updated**: 2026-05-29
 **Issues**: #779, #780
 **Status**: ✅ Implemented
-< ! - -   l e g a c y   s t a b i l i t y   c h e c k s   - - >  
- 
+<!-- legacy stability checks -->

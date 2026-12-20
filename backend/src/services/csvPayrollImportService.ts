@@ -7,6 +7,7 @@ import { createEmployeeSchema, CreateEmployeeInput } from '../schemas/employeeSc
 import { employeeService } from './employeeService.js';
 import { pool } from '../config/database.js';
 import logger from '../utils/logger.js';
+import { csvImportAnomalyDetectionAgent } from './csvImportAnomalyDetectionAgent.js';
 
 export interface CsvRow {
   first_name: string;
@@ -43,6 +44,14 @@ export interface ImportResult {
   successCount: number;
   errorCount: number;
   errors: ImportError[];
+  rows: ImportRowResult[];
+}
+
+export interface ImportRowResult {
+  row: number;
+  email: string;
+  status: 'valid' | 'invalid';
+  errors: string[];
 }
 
 export class UnsupportedCsvEncodingError extends Error {
@@ -65,7 +74,11 @@ export class CsvPayrollImportService {
   private static readonly MIN_SALARY = 0;
   private static readonly MAX_SALARY = 1000000000;
 
-  async processCsv(organizationId: number, csvContent: string | Buffer): Promise<ImportResult> {
+  async processCsv(
+    organizationId: number,
+    csvContent: string | Buffer,
+    dryRun = false
+  ): Promise<ImportResult> {
     const stream = Readable.from(this.getUtf8CsvContent(csvContent));
     const rows: CsvRow[] = [];
 
@@ -80,7 +93,7 @@ export class CsvPayrollImportService {
         .on('data', (row: CsvRow) => rows.push(row))
         .on('end', async () => {
           try {
-            const result = await this.validateAndStoreRows(organizationId, rows);
+            const result = await this.validateAndStoreRows(organizationId, rows, dryRun);
             resolve(result);
           } catch (error) {
             reject(error);
@@ -107,9 +120,11 @@ export class CsvPayrollImportService {
 
   private async validateAndStoreRows(
     organizationId: number,
-    rows: CsvRow[]
+    rows: CsvRow[],
+    dryRun: boolean
   ): Promise<ImportResult> {
     const errors: ImportError[] = [];
+    const rowResults: ImportRowResult[] = [];
     const validEmployees: CreateEmployeeInput[] = [];
     const seenEmails = new Map<string, number>();
 
@@ -196,17 +211,22 @@ export class CsvPayrollImportService {
           errors: rowErrors,
         });
       }
+
+      rowResults.push({
+        row: rowNum,
+        email: email || 'N/A',
+        status: rowErrors.length === 0 ? 'valid' : 'invalid',
+        errors: rowErrors,
+      });
     });
 
-    let successCount = 0;
-    if (validEmployees.length > 0) {
+    if (!dryRun && validEmployees.length > 0) {
       // Use a transaction for bulk storage
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
         for (const employee of validEmployees) {
           await employeeService.create(employee, client);
-          successCount++;
         }
         await client.query('COMMIT');
       } catch (error) {
@@ -218,12 +238,20 @@ export class CsvPayrollImportService {
       }
     }
 
-    return {
+    const result: ImportResult = {
       totalRows: rows.length,
-      successCount,
+      successCount: validEmployees.length,
       errorCount: errors.length,
       errors,
+      rows: rowResults,
     };
+
+    // Non-blocking anomaly evaluation (#1200)
+    csvImportAnomalyDetectionAgent
+      .evaluateImport({ organizationId, rows, importResult: result })
+      .catch((err) => logger.warn('Failed to evaluate CSV import anomalies:', err));
+
+    return result;
   }
 }
 

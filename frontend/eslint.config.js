@@ -11,10 +11,12 @@ import { globalIgnores } from 'eslint/config';
 export default tseslint.config(
   globalIgnores([
     'dist',
+    'dev-dist',
     'packages',
     'target/packages',
     'src/contracts/*',
     '!src/contracts/util.ts',
+    'src/api/generated',
   ]),
   {
     extends: [
@@ -37,6 +39,8 @@ export default tseslint.config(
     },
     rules: {
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
     },
   },
   {
@@ -51,6 +55,7 @@ export default tseslint.config(
       '@typescript-eslint/unbound-method': 'off',
       '@typescript-eslint/no-floating-promises': 'off',
       '@typescript-eslint/require-await': 'off',
+      '@typescript-eslint/no-redundant-type-constituents': 'off',
     },
   }
 );

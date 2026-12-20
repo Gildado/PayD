@@ -1,41 +1,35 @@
 /**
  * @file src/db/migrate.ts
- * @description Production-grade PostgreSQL migration runner.
+ * @description CLI entry point for PostgreSQL migration runner.
  *
- * Responsibilities
- * ────────────────
- * 1. Connect to PostgreSQL using the DATABASE_URL environment variable.
- * 2. Bootstrap the `schema_migrations` tracking table when it is absent
- *    (this handles the very first run against a blank database).
- * 3. Read all *.sql files from the migrations directory, sorted lexicographically
- *    so that numeric prefixes (001_, 002_, …) define strict execution order.
- * 4. For each file:
- *    a. Skip if already recorded in `schema_migrations`.
- *    b. Guard against file-content drift on already-applied migrations
- *       (SHA-256 checksum comparison).
- *    c. Execute within a single SERIALIZABLE transaction so a partial failure
- *       leaves the database unchanged and the migration can be retried safely.
- *    d. Record the migration in `schema_migrations` (filename, checksum, ms).
- * 5. Support a --dry-run flag that logs the plan without executing any SQL.
- * 6. Exit 0 on success, 1 on any error.
- *
- * Time complexity  : O(m log m + m × p)  where m = migration files, p = avg SQL ops per file.
- * Space complexity : O(m) for the applied-set lookup map (in-memory hash set).
+ * Thin CLI wrapper that delegates to MigrationRunner and supporting modules.
+ * Handles argument parsing, logging, and exit codes.
  *
  * Usage
  * ─────
- *   ts-node src/db/migrate.ts              # run pending migrations
- *   ts-node src/db/migrate.ts --dry-run    # print plan only
- *   ts-node src/db/migrate.ts --rollback   # (reserved; not yet implemented)
+ *   ts-node src/db/migrate.ts                  # run pending migrations
+ *   ts-node src/db/migrate.ts --dry-run         # generate the plan only
+ *   ts-node src/db/migrate.ts --skip-backup     # skip pre-migration backup
+ *   ts-node src/db/migrate.ts --rollback        # roll back the most recently applied migration
+ *   ts-node src/db/migrate.ts --rollback 3      # roll back the last 3 migrations
+ *   ts-node src/db/migrate.ts --rollback --dry-run
  */
 
-import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
 import dotenv from 'dotenv';
 import { Pool, PoolClient } from 'pg';
 import { fileURLToPath } from 'url';
+
+import { MigrationRunner } from './migrationRunner.js';
+import { MigrationLogger } from './migrationLogger.js';
+
+import {
+  buildMigrationFailureAlert,
+  createMigrationAlertSink,
+  type MigrationAlertSink,
+} from '../services/migrationAlertService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,205 +39,209 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 const DATABASE_URL = process.env.DATABASE_URL;
-
-if (!DATABASE_URL) {
-  console.error('[migrate] ERROR: DATABASE_URL environment variable is not set.');
-  process.exit(1);
-}
-
-// ─── Constants ───────────────────────────────────────────────────────────────
-
 const MIGRATIONS_DIR = path.resolve(__dirname, 'migrations');
 const ROLLBACKS_DIR = path.resolve(__dirname, 'rollbacks');
 
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
 /**
- * The tracking table is always the first thing the runner creates.
- * This DDL is intentionally inline (not read from a file) so the runner
- * can bootstrap itself before any file-based migration is evaluated.
+ * Mask a database URL for safe logging.
  */
-const BOOTSTRAP_SQL = `
-  CREATE TABLE IF NOT EXISTS schema_migrations (
-    id             SERIAL       PRIMARY KEY,
-    filename       VARCHAR(255) NOT NULL UNIQUE,
-    checksum       CHAR(64)     NOT NULL,
-    applied_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    applied_by     VARCHAR(255) NOT NULL DEFAULT current_user,
-    execution_ms   INTEGER      CHECK (execution_ms >= 0)
+function maskConnectionString(url: string): string {
+  try {
+    const u = new URL(url);
+    u.password = u.password ? '***' : '';
+    return u.toString();
+  } catch {
+    return url.replace(/:\w+@/, ':***@');
+  }
+}
+
+/**
+ * Run migrations in forward mode.
+ */
+async function runMigrations(skipBackup: boolean): Promise<void> {
+  if (!DATABASE_URL) {
+    throw new Error('DATABASE_URL not set');
+  }
+
+  const invalidConstraints = await client.query<{ conname: string; table_name: string }>(
+    `SELECT conname, conrelid::regclass::text AS table_name
+     FROM pg_constraint
+     WHERE NOT convalidated`
   );
-  CREATE INDEX IF NOT EXISTS idx_schema_migrations_filename
-    ON schema_migrations (filename);
-`;
-
-// ─── Types ───────────────────────────────────────────────────────────────────
-
-interface AppliedMigration {
-  filename: string;
-  checksum: string;
-}
-
-interface MigrationFile {
-  filename: string;
-  absolutePath: string;
-  sql: string;
-  checksum: string;
-}
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/**
- * Compute the SHA-256 hex digest of a string.
- * Pure function with O(n) time and O(1) extra space (streaming hash).
- */
-function sha256(content: string): string {
-  return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
-}
-
-/**
- * Guard: scan the migration filenames and abort if any two files share the
- * same numeric prefix (e.g. two files both starting with "010_").
- *
- * Duplicate prefixes are the primary root cause of checksum-mismatch failures
- * in CI/CD because they corrupt the deterministic sort-order contract that the
- * runner relies on.  Failing here gives the developer an immediately actionable
- * error message instead of a cryptic drift error deeper in the pipeline.
- *
- * Time complexity  : O(m) — single pass over the filename array.
- * Side effects     : Writes to stderr and calls process.exit(1) on violation.
- */
-function assertNoDuplicatePrefixes(files: MigrationFile[]): void {
-  const prefixMap = new Map<string, string[]>();
-
-  for (const { filename } of files) {
-    const match = filename.match(/^(\d+)_/);
-    if (!match) continue;
-    const prefix = match[1];
-    if (!prefixMap.has(prefix)) prefixMap.set(prefix, []);
-    prefixMap.get(prefix)!.push(filename);
+  for (const row of invalidConstraints.rows) {
+    issues.push(`Unvalidated constraint left behind: "${row.conname}" on ${row.table_name}`);
   }
 
-  const duplicates = [...prefixMap.entries()].filter(([, names]) => names.length > 1);
-
-  if (duplicates.length === 0) return;
-
-  console.error('[migrate] ────────────────────────────────────────────────────');
-  console.error('[migrate] FATAL: Duplicate migration prefix(es) detected.');
-  console.error('[migrate]');
-  console.error('[migrate] Two or more migration files share the same numeric');
-  console.error('[migrate] prefix. This corrupts the sort-order contract and');
-  console.error('[migrate] will cause non-deterministic checksum mismatches.');
-  console.error('[migrate]');
-
-  for (const [prefix, names] of duplicates) {
-    console.error(`[migrate]   Prefix "${prefix}_" shared by:`);
-    for (const name of names) console.error(`[migrate]     - ${name}`);
-  }
-
-  console.error('[migrate]');
-  console.error('[migrate] Fix: run the re-sequencing script from the repo root:');
-  console.error('[migrate]   node scripts/resequence-migrations.mjs --dry-run');
-  console.error('[migrate]   node scripts/resequence-migrations.mjs');
-  console.error('[migrate] ────────────────────────────────────────────────────');
-  process.exit(1);
+  return { passed: issues.length === 0, issues };
 }
 
-/**
- * Return all *.sql files from `dir`, sorted lexicographically.
- * Consistent sort order means numeric prefixes (001_, 012_) define
- * execution sequence without any external configuration.
- *
- * @throws {Error} if the directory cannot be read.
- */
-function readMigrationFiles(dir: string): MigrationFile[] {
-  if (!fs.existsSync(dir)) {
-    throw new Error(`Migrations directory not found: ${dir}`);
-  }
+// ─── Failure alerting + auto-rollback ────────────────────────────────────────
 
-  const files = fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith('.sql'))
-    .sort(); // lexicographic; '001_' < '012_' because '0' < '1'
-
-  return files.map((filename) => {
-    const absolutePath = path.join(dir, filename);
-    const sql = fs.readFileSync(absolutePath, 'utf8');
-    const checksum = sha256(sql);
-    return { filename, absolutePath, sql, checksum };
-  });
-}
-
-/**
- * Fetch the set of already-applied migrations from the tracking table.
- * Returns a Map<filename, AppliedMigration> for O(1) lookup per file.
- */
-async function fetchAppliedMigrations(client: PoolClient): Promise<Map<string, AppliedMigration>> {
-  const { rows } = await client.query<AppliedMigration>(
-    'SELECT filename, checksum FROM schema_migrations ORDER BY id'
-  );
-  const map = new Map<string, AppliedMigration>();
-  for (const row of rows) {
-    map.set(row.filename, row);
-  }
-  return map;
-}
-
-/**
- * Record a successfully-applied migration in the tracking table.
- * Executed inside the same transaction as the migration SQL itself.
- */
-async function recordMigration(
-  client: PoolClient,
+export async function alertMigrationFailure(
   filename: string,
-  checksum: string,
-  executionMs: number
+  error: unknown,
+  rollbackSucceeded = false,
+  sink: MigrationAlertSink = createMigrationAlertSink()
 ): Promise<void> {
-  await client.query(
-    `INSERT INTO schema_migrations (filename, checksum, execution_ms)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (filename) DO NOTHING`,
-    [filename, checksum, executionMs]
+  const alert = buildMigrationFailureAlert(filename, error, rollbackSucceeded);
+  console.error('[migrate] ────────────────────────────────────────────────────');
+  console.error(
+    `[migrate] ALERT alert=${alert.alert} migrationId="${alert.migrationId}" filename="${alert.filename}"`
   );
+  console.error(`[migrate] ${alert.error}`);
+  console.error('[migrate] ────────────────────────────────────────────────────');
+
+  try {
+    await sink(alert);
+  } catch (alertError) {
+    console.error('[migrate] Failed to deliver migration failure alert:', alertError);
+  }
+}
+
+/**
+ * Attempt to automatically execute the rollback script matching a failed
+ * migration. Because each migration runs inside its own transaction, a SQL
+ * error already leaves the database in its pre-migration state — this is a
+ * defense-in-depth safety net for non-transactional failure modes (e.g. a
+ * post-migration verification failure after DDL that implicitly committed,
+ * or partial application via `CREATE INDEX CONCURRENTLY`). All rollback SQL
+ * in this repo uses `IF EXISTS` guards, so re-running it is always safe.
+ */
+export async function attemptAutoRollback(client: PoolClient, filename: string): Promise<boolean> {
+  const rollbackFile = path.join(ROLLBACKS_DIR, filename);
+
+  if (!fs.existsSync(rollbackFile)) {
+    console.error(`[migrate] No rollback file found for "${filename}"; cannot auto-rollback.`);
+    return false;
+  }
+
+  try {
+    const runner = new MigrationRunner(pool, MIGRATIONS_DIR, ROLLBACKS_DIR, skipBackup);
+    const result = await runner.runMigrations();
+
+    const totalMs = result.applied.length > 0 ? Date.now() : 0;
+    console.log('');
+    console.log('─────────────────────────────────────────');
+    console.log(`[migrate] Summary`);
+    console.log(`  Applied : ${result.applied.length}`);
+    console.log(`  Skipped : ${result.skipped.length}`);
+    console.log(`  Failed  : ${result.failures.length}`);
+    console.log(`  Drift   : ${result.driftDetected.length}`);
+    console.log('─────────────────────────────────────────');
+
+    if (result.failures.length > 0) {
+      process.exit(1);
+    }
+  } finally {
+    await pool.end();
+  }
+}
+
+/**
+ * Run migrations in dry-run mode.
+ */
+export function renderDryRunPlan(pending: MigrationFile[]): string {
+  const header =
+    `-- Dry-run migration plan generated ${new Date().toISOString()}\n` +
+    `-- ${pending.length} pending migration(s) would run, in this exact order.\n` +
+    `-- Nothing has been executed. Review before applying with: npm run db:migrate\n\n`;
+
+  const body = pending
+    .map((f) => `-- ===== ${f.filename}  (checksum ${f.checksum}) =====\n${f.sql}\n`)
+    .join('\n');
+
+  return header + body;
+}
+
+/** Write a rendered dry-run plan to `<backupDir>/dry-run-plans/`. */
+function writeDryRunPlan(planText: string): string {
+  const dir = path.join(resolveBackupDir(), 'dry-run-plans');
+  fs.mkdirSync(dir, { recursive: true });
+  const planPath = path.join(dir, `dry-run-plan-${Date.now()}.sql`);
+  fs.writeFileSync(planPath, planText, 'utf8');
+  return planPath;
 }
 
 // ─── Core runner ─────────────────────────────────────────────────────────────
 
-interface RunResult {
-  applied: string[];
-  skipped: string[];
-  driftDetected: string[];
+/**
+ * Generate (and persist to disk) the exact SQL that would run for all
+ * currently-pending migrations, without connecting for writes or executing
+ * anything. If `DATABASE_URL` is set, performs one read-only query to
+ * determine which migrations are already applied so the plan is accurate;
+ * otherwise every migration file is treated as pending.
+ */
+async function runDryRun(): Promise<RunResult> {
+  const files = readMigrationFiles(MIGRATIONS_DIR);
+  assertNoDuplicatePrefixes(files);
+
+  let applied = new Map<string, AppliedMigration>();
+
+  if (DATABASE_URL) {
+    const pool = new Pool({ connectionString: DATABASE_URL, max: 1, connectionTimeoutMillis: 10_000 });
+    const client = await pool.connect();
+    try {
+      const { rows } = await client.query<{ reg: string | null }>(
+        `SELECT to_regclass('public.schema_migrations')::text AS reg`
+      );
+      if (rows[0]?.reg) {
+        applied = await fetchAppliedMigrations(client);
+      } else {
+        console.log(
+          '[migrate] [dry-run] schema_migrations table does not exist yet — treating all files as pending.'
+        );
+      }
+    } finally {
+      client.release();
+      await pool.end();
+    }
+  } else {
+    console.log(
+      '[migrate] [dry-run] DATABASE_URL not set — cannot verify already-applied migrations; showing the full plan for all files.'
+    );
+  }
+
+  const pending = files.filter((f) => !applied.has(f.filename));
+  const planText = renderDryRunPlan(pending);
+  const planPath = writeDryRunPlan(planText);
+
+  console.log(`[migrate] [dry-run] ${pending.length} pending migration(s); full SQL plan written to:`);
+  console.log(`[migrate]   ${planPath}`);
+  for (const f of pending) {
+    console.log(`[migrate] [dry-run] Would apply: ${f.filename}  (checksum: ${f.checksum})`);
+  }
+
+  return {
+    applied: pending.map((f) => f.filename),
+    skipped: [...applied.keys()],
+    driftDetected: [],
+    failures: [],
+    sqlPlanPath: planPath,
+  };
 }
 
-async function runMigrations(isDryRun: boolean): Promise<RunResult> {
+async function runMigrations(
+  skipBackup: boolean,
+  alertSink: MigrationAlertSink = createMigrationAlertSink()
+): Promise<RunResult> {
   const pool = new Pool({
-    connectionString: DATABASE_URL,
-    // Keep the pool minimal; the runner is a CLI tool, not a long-lived server.
+    connectionString: DATABASE_URL ?? undefined,
     max: 1,
     idleTimeoutMillis: 5_000,
     connectionTimeoutMillis: 10_000,
   });
 
-  const result: RunResult = { applied: [], skipped: [], driftDetected: [] };
-
-  const client = await pool.connect();
-
   try {
-    // ── Step 1: Bootstrap tracking table ──────────────────────────────────
-    // Always run inline, outside a migration transaction, so it is safe even
-    // on a completely blank database.
-    if (!isDryRun) {
-      await client.query(BOOTSTRAP_SQL);
-      console.log('[migrate] ✓ schema_migrations table ready');
-    } else {
-      console.log('[migrate] [dry-run] Would bootstrap schema_migrations table');
-    }
+    const runner = new MigrationRunner(pool, MIGRATIONS_DIR, ROLLBACKS_DIR, true);
+    const result = await runner.runDryRun();
 
     // ── Step 2: Read migration files ──────────────────────────────────────
     const files = readMigrationFiles(MIGRATIONS_DIR);
     console.log(`[migrate] Found ${files.length} migration file(s) in ${MIGRATIONS_DIR}`);
 
     // ── Step 2a: Guard against duplicate numeric prefixes ────────────────
-    // This check runs before any SQL is executed.  A duplicate prefix means
-    // two contributors merged migrations with the same number, which will
-    // produce non-deterministic sort ordering and eventual checksum drift.
     assertNoDuplicatePrefixes(files);
 
     if (files.length === 0) {
@@ -252,9 +250,26 @@ async function runMigrations(isDryRun: boolean): Promise<RunResult> {
     }
 
     // ── Step 3: Fetch already-applied set (O(m) time / space) ─────────────
-    const applied = isDryRun
-      ? new Map<string, AppliedMigration>()
-      : await fetchAppliedMigrations(client);
+    const applied = await fetchAppliedMigrations(client);
+    const pendingFiles = files.filter((f) => !applied.has(f.filename));
+
+    // ── Step 3a: Pre-migration backup (pg_dump), on by default (#1039) ────
+    if (pendingFiles.length > 0) {
+      if (skipBackup) {
+        console.log('[migrate] ⚠ Backup skipped (--skip-backup / MIGRATION_SKIP_BACKUP). Not recommended in production.');
+      } else {
+        console.log('[migrate] Taking pre-migration pg_dump backup...');
+        const backup = await takePreMigrationBackup(DATABASE_URL!);
+        result.backup = backup;
+        if (!backup.taken) {
+          throw new Error(
+            `Pre-migration backup failed: ${backup.error}. Aborting migration run. ` +
+              'Pass --skip-backup (not recommended in production) to override.'
+          );
+        }
+        console.log(`[migrate] ✓ Pre-migration backup captured: ${backup.path}`);
+      }
+    }
 
     // ── Step 4: Evaluate each migration ───────────────────────────────────
     for (const file of files) {
@@ -270,7 +285,6 @@ async function runMigrations(isDryRun: boolean): Promise<RunResult> {
             `Aborting to protect database integrity.`;
           console.error(msg);
           result.driftDetected.push(file.filename);
-          // Accumulate all drifted files before throwing so the log is complete.
           continue;
         }
 
@@ -280,19 +294,22 @@ async function runMigrations(isDryRun: boolean): Promise<RunResult> {
       }
 
       // ── Step 5: Apply pending migration in an atomic transaction ─────────
-      if (isDryRun) {
-        console.log(
-          `[migrate] [dry-run] Would apply: ${file.filename}  (checksum: ${file.checksum})`
-        );
-        result.applied.push(file.filename);
-        continue;
-      }
-
+      const startedAt = new Date();
       const startMs = Date.now();
       await client.query('BEGIN');
 
+      let verification: VerificationResult | null = null;
+
       try {
         await client.query(file.sql);
+
+        // ── Step 5a: Post-migration verification (#1039) ───────────────────
+        verification = await verifySchemaIntegrity(client);
+        if (!verification.passed) {
+          throw new Error(
+            `Post-migration verification failed for "${file.filename}": ${verification.issues.join('; ')}`
+          );
+        }
 
         const executionMs = Date.now() - startMs;
 
@@ -302,47 +319,66 @@ async function runMigrations(isDryRun: boolean): Promise<RunResult> {
 
         await client.query('COMMIT');
 
+        await recordRunLog(client, {
+          filename: file.filename,
+          status: 'success',
+          startedAt,
+          executionMs,
+          backupTaken: result.backup?.taken ?? false,
+          backupPath: result.backup?.path,
+          verificationPassed: true,
+          verificationIssues: [],
+        });
+
         console.log(`[migrate] ✓ Applied   ${file.filename}  (${executionMs} ms)`);
         result.applied.push(file.filename);
       } catch (err) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
+        const executionMs = Date.now() - startMs;
+
         console.error(`[migrate] ✗ Failed   ${file.filename}`);
+
+        const rollbackSucceeded = await attemptAutoRollback(client, file.filename);
+        await alertMigrationFailure(file.filename, err, rollbackSucceeded, alertSink);
+
+        await recordRunLog(client, {
+          filename: file.filename,
+          status: 'failure',
+          startedAt,
+          executionMs,
+          backupTaken: result.backup?.taken ?? false,
+          backupPath: result.backup?.path,
+          verificationPassed: verification ? verification.passed : false,
+          verificationIssues: verification?.issues ?? [],
+          errorMessage: err instanceof Error ? err.message : String(err),
+          rollbackAttempted: true,
+          rollbackSucceeded,
+        }).catch((logErr) => {
+          console.error('[migrate] Failed to record failure in migration_run_log:', logErr);
+        });
+
+        result.failures.push(file.filename);
         throw err; // Surface to outer try/catch; unconditionally exit(1).
       }
     }
-
-    // ── Step 6: Abort if drift was detected at any point ──────────────────
-    if (result.driftDetected.length > 0) {
-      throw new Error(
-        `Content drift detected in ${result.driftDetected.length} migration(s): ` +
-          result.driftDetected.join(', ')
-      );
+    for (const f of result.applied) {
+      console.log(`[migrate] [dry-run] Would apply: ${f}`);
     }
   } finally {
-    client.release();
-    await pool.end();
+    if (DATABASE_URL) {
+      await pool.end();
+    }
   }
-
-  return result;
 }
 
-// ─── Rollback runner ─────────────────────────────────────────────────────────
-
 /**
- * Roll back the N most-recently applied migrations (default: 1).
- *
- * For each migration to be rolled back (in reverse-applied-at order) the
- * runner looks for a matching file in the `rollbacks/` directory next to
- * `migrations/`.  The rollback SQL is executed inside a SERIALIZABLE
- * transaction and the corresponding `schema_migrations` row is deleted on
- * success so the migration can be re-applied later.
- *
- * Usage:
- *   ts-node src/db/migrate.ts --rollback         # roll back 1 migration
- *   ts-node src/db/migrate.ts --rollback 3       # roll back 3 migrations
- *   ts-node src/db/migrate.ts --rollback --dry-run
+ * Run rollback mode.
  */
-async function runRollback(steps: number, isDryRun: boolean): Promise<void> {
+async function runRollback(
+  steps: number,
+  isDryRun: boolean,
+  alertSink: MigrationAlertSink = createMigrationAlertSink()
+): Promise<void> {
   if (!fs.existsSync(ROLLBACKS_DIR)) {
     throw new Error(
       `Rollbacks directory not found: ${ROLLBACKS_DIR}. ` +
@@ -360,7 +396,7 @@ async function runRollback(steps: number, isDryRun: boolean): Promise<void> {
   const client = await pool.connect();
 
   try {
-    // Fetch applied migrations in reverse order (most recently applied first).
+    // Fetch applied migrations in reverse order
     const { rows } = await client.query<{ filename: string }>(
       'SELECT filename FROM schema_migrations ORDER BY id DESC LIMIT $1',
       [steps]
@@ -401,8 +437,9 @@ async function runRollback(steps: number, isDryRun: boolean): Promise<void> {
         const executionMs = Date.now() - startMs;
         console.log(`[migrate] ↩ Rolled back  ${filename}  (${executionMs} ms)`);
       } catch (err) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         console.error(`[migrate] ✗ Rollback failed for  ${filename}`);
+        await alertMigrationFailure(filename, err, false, alertSink);
         throw err;
       }
     }
@@ -412,62 +449,51 @@ async function runRollback(steps: number, isDryRun: boolean): Promise<void> {
   }
 }
 
-// ─── Entry point ─────────────────────────────────────────────────────────────
+// ─── Entry point ────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
   const isDryRun = process.argv.includes('--dry-run');
+  const skipBackup = process.argv.includes('--skip-backup') || process.env.MIGRATION_SKIP_BACKUP === 'true';
   const rollbackIdx = process.argv.indexOf('--rollback');
   const isRollback = rollbackIdx !== -1;
 
   console.log(`[migrate] Starting migration runner${isDryRun ? ' (DRY RUN)' : ''}`);
-  console.log(`[migrate] Target database: ${maskConnectionString(DATABASE_URL!)}`);
+
+  const requiresDatabaseUrl = isRollback || !isDryRun;
+  if (requiresDatabaseUrl && !DATABASE_URL) {
+    console.error('[migrate] ERROR: DATABASE_URL environment variable is not set.');
+    process.exit(1);
+  }
+
+  console.log(
+    DATABASE_URL
+      ? `[migrate] Target database: ${maskConnectionString(DATABASE_URL)}`
+      : '[migrate] Target database: N/A (dry-run, no DB connection required)'
+  );
 
   const startMs = Date.now();
 
   try {
     if (isRollback) {
-      // The optional value after --rollback specifies how many steps to roll back.
       const nextArg = process.argv[rollbackIdx + 1];
       const steps = nextArg && /^\d+$/.test(nextArg) ? parseInt(nextArg, 10) : 1;
       console.log(`[migrate] Mode: ROLLBACK (${steps} step${steps === 1 ? '' : 's'})`);
       await runRollback(steps, isDryRun);
+    } else if (isDryRun) {
+      await runDryRun();
     } else {
-      const result = await runMigrations(isDryRun);
-
-      const totalMs = Date.now() - startMs;
-
-      console.log('');
-      console.log('─────────────────────────────────────────');
-      console.log(`[migrate] Summary  (${totalMs} ms total)`);
-      console.log(`  Applied : ${result.applied.length}`);
-      console.log(`  Skipped : ${result.skipped.length}`);
-      console.log(`  Drift   : ${result.driftDetected.length}`);
-      console.log('─────────────────────────────────────────');
+      await runMigrations(skipBackup);
     }
 
     const totalMs = Date.now() - startMs;
     console.log(`[migrate] Done.  (${totalMs} ms)`);
-    process.exit(0);
   } catch (err) {
-    console.error('[migrate] Migration failed:', err instanceof Error ? err.message : err);
+    console.error(`[migrate] FAILED:`, err instanceof Error ? err.message : err);
     process.exit(1);
   }
 }
 
-/**
- * Replace the password segment of a connection URL with asterisks so it
- * is safe to print in logs.
- * e.g. postgresql://user:secret@host:5432/db → postgresql://user:***@host:5432/db
- */
-function maskConnectionString(url: string): string {
-  try {
-    const parsed = new URL(url);
-    if (parsed.password) parsed.password = '***';
-    return parsed.toString();
-  } catch {
-    // Not a valid URL — return a fully redacted placeholder.
-    return '[redacted]';
-  }
-}
-
-main();
+main().catch((err) => {
+  console.error('[migrate] Unexpected error:', err);
+  process.exit(1);
+});

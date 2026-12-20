@@ -2,6 +2,7 @@ import { Alert, Button, Card, Input, Select } from '@stellar/design-system';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
   ArrowLeft,
   BriefcaseBusiness,
   Mail,
@@ -25,27 +26,15 @@ import { useAutosave } from '../hooks/useAutosave';
 import { useNotification } from '../hooks/useNotification';
 import { generateWallet } from '../services/stellar';
 import { Keypair } from '@stellar/stellar-sdk';
+import {
+  checkWorkEmail,
+  validateEmployeeEntry,
+  validateEmployeeEntryField,
+  type EmployeeEntryFormValues,
+} from '../schemas/employeeEntrySchema';
 
-interface EmployeeFormState {
-  fullName: string;
-  workEmail: string;
-  role: string;
-  walletAddress: string;
-  secretKey: string;
-  secretKeyConfirm: string;
-  currency: string;
-  salary: string;
-}
-
-interface EmployeeFormErrors {
-  fullName?: string;
-  workEmail?: string;
-  role?: string;
-  walletAddress?: string;
-  secretKey?: string;
-  secretKeyConfirm?: string;
-  salary?: string;
-}
+type EmployeeFormState = EmployeeEntryFormValues;
+type EmployeeFormErrors = Partial<Record<keyof EmployeeEntryFormValues, string>>;
 
 interface EmployeeNotificationState {
   message: string;
@@ -63,15 +52,35 @@ interface EmployeeNotificationState {
 export const ALLOWED_EMAIL_DOMAINS: string[] = [];
 
 export function validateEmailDomain(email: string, allowedDomains: string[]): string | null {
-  if (!email.trim()) return 'Work email is required';
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return 'Enter a valid email address';
-  if (allowedDomains.length > 0) {
-    const domain = email.trim().split('@')[1]?.toLowerCase();
-    if (!domain || !allowedDomains.includes(domain)) {
-      return `Email must be from an allowed domain: ${allowedDomains.join(', ')}`;
+  return checkWorkEmail(email, allowedDomains);
+}
+
+export async function checkDuplicateEmployeeApi(params: {
+  walletAddress?: string;
+  email?: string;
+}): Promise<{
+  isDuplicateWallet?: boolean;
+  isDuplicateEmail?: boolean;
+  message?: string;
+}> {
+  try {
+    const query = new URLSearchParams();
+    if (params.walletAddress) query.set('walletAddress', params.walletAddress.trim());
+    if (params.email) query.set('email', params.email.trim().toLowerCase());
+    const response = await fetch(`/api/employees/check-duplicate?${query.toString()}`, {
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (response.ok) {
+      return (await response.json()) as {
+        isDuplicateWallet?: boolean;
+        isDuplicateEmail?: boolean;
+        message?: string;
+      };
     }
+  } catch {
+    // Non-blocking graceful fallback
   }
-  return null;
+  return {};
 }
 
 const initialFormState: EmployeeFormState = {
@@ -141,12 +150,14 @@ export default function EmployeeEntry() {
   const [employees, setEmployees] = useState<Employee[]>(mockEmployees);
   const [formData, setFormData] = useState<EmployeeFormState>(initialFormState);
   const [formErrors, setFormErrors] = useState<EmployeeFormErrors>({});
+  const [duplicateWarnings, setDuplicateWarnings] = useState<{
+    walletAddress?: string;
+    workEmail?: string;
+  }>({});
   const [notification, setNotification] = useState<EmployeeNotificationState | null>(null);
   const { notifySuccess, notify } = useNotification();
-  const { saving, lastSaved, loadSavedData, clearSavedData } = useAutosave<EmployeeFormState>(
-    'employee-entry-draft',
-    formData
-  );
+  const { saving, lastSaved, saveError, retrySave, isOffline, loadSavedData, clearSavedData } =
+    useAutosave<EmployeeFormState>('employee-entry-draft', formData);
   const { t } = useTranslation();
 
   useEffect(() => {
@@ -172,43 +183,80 @@ export default function EmployeeEntry() {
     if (formErrors[name as keyof EmployeeFormErrors]) {
       setFormErrors((previous) => ({ ...previous, [name]: undefined }));
     }
+
+    if (duplicateWarnings[name as 'walletAddress' | 'workEmail']) {
+      setDuplicateWarnings((previous) => ({ ...previous, [name]: undefined }));
+    }
+  };
+
+  const handleBlur = (
+    event: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
+  ) => {
+    const { name } = event.target;
+    const field = name as keyof EmployeeFormState;
+    const error = validateEmployeeEntryField(field, formData, ALLOWED_EMAIL_DOMAINS);
+    setFormErrors((previous) => ({ ...previous, [field]: error }));
+
+    if (field === 'walletAddress') {
+      const trimmedWallet = formData.walletAddress.trim();
+      if (trimmedWallet) {
+        const existing = employees.find(
+          (emp) => emp.wallet && emp.wallet.toLowerCase() === trimmedWallet.toLowerCase()
+        );
+        if (existing) {
+          setDuplicateWarnings((prev) => ({
+            ...prev,
+            walletAddress: `Warning: This wallet address already exists in your organization (${existing.name}).`,
+          }));
+        } else {
+          void checkDuplicateEmployeeApi({ walletAddress: trimmedWallet }).then((res) => {
+            if (res.isDuplicateWallet) {
+              setDuplicateWarnings((prev) => ({
+                ...prev,
+                walletAddress:
+                  res.message || 'Warning: This wallet address already exists in your organization.',
+              }));
+            } else {
+              setDuplicateWarnings((prev) => ({ ...prev, walletAddress: undefined }));
+            }
+          });
+        }
+      } else {
+        setDuplicateWarnings((prev) => ({ ...prev, walletAddress: undefined }));
+      }
+    }
+
+    if (field === 'workEmail') {
+      const trimmedEmail = formData.workEmail.trim().toLowerCase();
+      if (trimmedEmail) {
+        const existing = employees.find(
+          (emp) => emp.email && emp.email.toLowerCase() === trimmedEmail
+        );
+        if (existing) {
+          setDuplicateWarnings((prev) => ({
+            ...prev,
+            workEmail: `Warning: This email already exists in your organization (${existing.name}).`,
+          }));
+        } else {
+          void checkDuplicateEmployeeApi({ email: trimmedEmail }).then((res) => {
+            if (res.isDuplicateEmail) {
+              setDuplicateWarnings((prev) => ({
+                ...prev,
+                workEmail: res.message || 'Warning: This email already exists in your organization.',
+              }));
+            } else {
+              setDuplicateWarnings((prev) => ({ ...prev, workEmail: undefined }));
+            }
+          });
+        }
+      } else {
+        setDuplicateWarnings((prev) => ({ ...prev, workEmail: undefined }));
+      }
+    }
   };
 
   const validateForm = (): boolean => {
-    const errors: EmployeeFormErrors = {};
-
-    if (!formData.fullName.trim()) {
-      errors.fullName = 'Full name is required';
-    }
-
-    const emailError = validateEmailDomain(formData.workEmail, ALLOWED_EMAIL_DOMAINS);
-    if (emailError) {
-      errors.workEmail = emailError;
-    }
-
-    if (!formData.role.trim()) {
-      errors.role = 'Role is required';
-    }
-
-    if (formData.walletAddress && !/^G[A-Z0-9]{55}$/.test(formData.walletAddress)) {
-      errors.walletAddress = 'Invalid Stellar wallet address format';
-    }
-
-    if (formData.secretKey.trim()) {
-      if (!/^S[A-Z2-7]{55}$/.test(formData.secretKey.trim())) {
-        errors.secretKey = 'Invalid Stellar secret key format (must start with S, 56 chars)';
-      } else if (formData.secretKeyConfirm !== formData.secretKey) {
-        errors.secretKeyConfirm = 'Secret keys do not match';
-      }
-    }
-
-    if (formData.salary.trim()) {
-      const salaryValue = Number(formData.salary);
-      if (!Number.isFinite(salaryValue) || salaryValue < 0) {
-        errors.salary = 'Salary must be a positive number';
-      }
-    }
-
+    const errors = validateEmployeeEntry(formData, ALLOWED_EMAIL_DOMAINS);
     setFormErrors(errors);
     return Object.keys(errors).length === 0;
   };
@@ -263,6 +311,7 @@ export default function EmployeeEntry() {
 
     setFormData(initialFormState);
     setFormErrors({});
+    setDuplicateWarnings({});
     clearSavedData();
   };
 
@@ -286,7 +335,13 @@ export default function EmployeeEntry() {
               Add a team member with payroll-ready details.
             </h1>
           </div>
-          <AutosaveIndicator saving={saving} lastSaved={lastSaved} />
+          <AutosaveIndicator
+            saving={saving}
+            lastSaved={lastSaved}
+            saveError={saveError}
+            onRetry={retrySave}
+            isOffline={isOffline}
+          />
         </div>
 
         <div className="grid gap-6 xl:grid-cols-[minmax(0,0.95fr)_minmax(20rem,1.05fr)]">
@@ -318,6 +373,7 @@ export default function EmployeeEntry() {
                       name="fullName"
                       value={formData.fullName}
                       onChange={handleChange}
+                      onBlur={handleBlur}
                       placeholder="Jane Smith"
                     />
                   </FormField>
@@ -336,9 +392,20 @@ export default function EmployeeEntry() {
                       name="workEmail"
                       value={formData.workEmail}
                       onChange={handleChange}
+                      onBlur={handleBlur}
                       placeholder="jane.smith@company.com"
                     />
                   </FormField>
+                  {duplicateWarnings.workEmail ? (
+                    <p
+                      role="status"
+                      className="mt-1 flex items-center gap-1.5 text-xs font-medium text-amber-500"
+                      data-testid="duplicate-warning-workEmail"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+                      <span>{duplicateWarnings.workEmail}</span>
+                    </p>
+                  ) : null}
                 </div>
 
                 <FormField id="role" label="Role / Team" required error={formErrors.role}>
@@ -348,6 +415,7 @@ export default function EmployeeEntry() {
                     name="role"
                     value={formData.role}
                     onChange={handleChange}
+                    onBlur={handleBlur}
                     placeholder="Finance Operations Specialist"
                   />
                 </FormField>
@@ -364,6 +432,7 @@ export default function EmployeeEntry() {
                     name="salary"
                     value={formData.salary}
                     onChange={handleChange}
+                    onBlur={handleBlur}
                     placeholder="2500"
                   />
                 </FormField>
@@ -381,9 +450,20 @@ export default function EmployeeEntry() {
                       name="walletAddress"
                       value={formData.walletAddress}
                       onChange={handleChange}
+                      onBlur={handleBlur}
                       placeholder="Leave blank to generate a wallet"
                     />
                   </FormField>
+                  {duplicateWarnings.walletAddress ? (
+                    <p
+                      role="status"
+                      className="mt-1 flex items-center gap-1.5 text-xs font-medium text-amber-500"
+                      data-testid="duplicate-warning-walletAddress"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+                      <span>{duplicateWarnings.walletAddress}</span>
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="md:col-span-2">
@@ -400,6 +480,7 @@ export default function EmployeeEntry() {
                       type="password"
                       value={formData.secretKey}
                       onChange={handleChange}
+                      onBlur={handleBlur}
                       placeholder="S… (leave blank to auto-generate)"
                     />
                   </FormField>
@@ -419,6 +500,7 @@ export default function EmployeeEntry() {
                         type="password"
                         value={formData.secretKeyConfirm}
                         onChange={handleChange}
+                        onBlur={handleBlur}
                         placeholder="Re-enter the secret key to confirm"
                       />
                     </FormField>
@@ -436,6 +518,7 @@ export default function EmployeeEntry() {
                         name="currency"
                         value={formData.currency}
                         onChange={handleChange}
+                        onBlur={handleBlur}
                       >
                         {SUPPORTED_ASSETS.map((asset) => (
                           <option key={asset.code} value={asset.code}>
@@ -651,7 +734,7 @@ export default function EmployeeEntry() {
                 id="tour-add-employee"
                 type="button"
                 onClick={() => setIsAdding(true)}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-3 text-sm font-bold text-[var(--bg)] shadow-lg shadow-[rgba(74,240,184,0.12)] transition hover:brightness-110"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-3 text-sm font-bold text-[var(--bg)] shadow-lg shadow-[color-mix(in_srgb,var(--accent)_12%,transparent)] transition hover:brightness-110"
               >
                 <UserPlus className="h-4 w-4" aria-hidden />
                 Add employee
@@ -684,7 +767,7 @@ export default function EmployeeEntry() {
         </div>
 
         {notification ? (
-          <div className="mb-6 rounded-[2rem] border border-[color:rgba(74,240,184,0.22)] bg-[color:rgba(74,240,184,0.08)] px-5 py-4">
+          <div className="mb-6 rounded-[2rem] border border-[color:color-mix(in_srgb,var(--accent)_22%,transparent)] bg-[color:color-mix(in_srgb,var(--accent)_8%,transparent)] px-5 py-4">
             <p className="text-sm font-semibold text-[var(--text)]">{notification.message}</p>
             <p className="mt-1 text-sm text-[var(--muted)]">
               {notification.employeeName} is now available in the directory and ready for next-step
@@ -694,6 +777,7 @@ export default function EmployeeEntry() {
         ) : null}
 
         <EmployeeList
+          enablePagination
           employees={employees}
           onEmployeeClick={(employee) => notify(`Viewing ${employee.name}`)}
           onAddEmployee={(employee) => {

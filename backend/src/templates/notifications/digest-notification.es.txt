@@ -1,0 +1,20 @@
+{{digestTitle}}
+================
+{{organizationName}} | {{windowRange}}
+
+Estimado/a {{recipientName}},
+
+Se agruparon {{totalEvents}} notificaciones en este resumen de {{categoryLabel}}.
+
+RESUMEN POR TIPO DE EVENTO
+--------------------------
+{{eventTypeCountsText}}
+
+ACTIVIDAD RECIENTE
+------------------
+{{itemsText}}
+
+{{actionLinkText}}
+
+---
+Este es un resumen automático de {{organizationName}}.
