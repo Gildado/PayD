@@ -7,6 +7,7 @@ import {
   Operation,
   Asset,
   Transaction,
+  FeeBumpTransaction,
   xdr,
   Memo,
   AuthClawbackEnabledFlag,
@@ -73,6 +74,92 @@ export class SimulationError extends Error {
     super(message);
     this.name = 'SimulationError';
   }
+}
+
+export class FeeBumpLimitError extends Error {
+  constructor(
+    message: string,
+    public readonly requestedFeeStroops: number,
+    public readonly maxFeeStroops: number
+  ) {
+    super(message);
+    this.name = 'FeeBumpLimitError';
+  }
+}
+
+export const DEFAULT_MAX_FEE_BUMP_STROOPS = 100_000;
+export const DEFAULT_STUCK_THRESHOLD_MS = 60_000;
+export const DEFAULT_FEE_BUMP_MULTIPLIER = 2;
+
+export interface FeeBumpOptions {
+  /** Explicit per-operation fee in stroops (must be > inner per-op fee and <= maxFeeStroops). */
+  newFeeStroops?: number;
+  /** Maximum allowed per-operation fee in stroops (defaults to STELLAR_FEE_BUMP_MAX_FEE_STROOPS or 100,000). */
+  maxFeeStroops?: number;
+  /** Multiplier applied to inner per-operation fee when newFeeStroops is omitted (default 2). */
+  multiplier?: number;
+  /** Optional network fee suggestion (e.g. Horizon fee_stats p90) in stroops. */
+  suggestedNetworkFeeStroops?: number;
+  /** Reason stored in the fee-bump audit record. */
+  reason?: string;
+  /** Optional organization id stored in audit metadata. */
+  organizationId?: number;
+  /** Optional audit callback linking originalTxHash to the submitted bump tx. */
+  recordAudit?: (entry: FeeBumpAuditLink) => Promise<unknown>;
+}
+
+export interface FeeBumpAuditLink {
+  originalTxHash: string;
+  bumpTxHash: string;
+  ledger: number;
+  envelopeXdr: string;
+  resultXdr: string;
+  feeSource: string;
+  originalFeeStroops: number;
+  bumpedFeeStroops: number;
+  operationCount: number;
+  successful: boolean;
+  reason?: string;
+  organizationId?: number;
+}
+
+export interface BuiltFeeBump {
+  feeBumpTx: FeeBumpTransaction;
+  originalTxHash: string;
+  bumpTxHash: string;
+  originalFeeStroops: number;
+  bumpedPerOpFeeStroops: number;
+  bumpedTotalFeeStroops: number;
+}
+
+export interface FeeBumpSubmissionResult extends TransactionResult {
+  originalTxHash: string;
+  bumpTxHash: string;
+  originalFeeStroops: number;
+  bumpedPerOpFeeStroops: number;
+  bumpedTotalFeeStroops: number;
+  feeSource: string;
+  auditRecord?: unknown;
+}
+
+export interface PendingTransactionCandidate {
+  originalTxHash?: string;
+  envelopeXdr: string;
+  submittedAt: Date | string | number;
+  organizationId?: number;
+  reason?: string;
+}
+
+export interface StuckTransactionBumpReport {
+  bumped: FeeBumpSubmissionResult[];
+  skipped: Array<{
+    originalTxHash: string;
+    reason: 'below_threshold' | 'already_confirmed';
+  }>;
+  failed: Array<{
+    originalTxHash: string;
+    error: string;
+  }>;
 }
 
 export interface MultiSigConfig {
@@ -185,14 +272,22 @@ export class StellarService {
     return transaction;
   }
 
-  static async submitTransaction(transaction: Transaction): Promise<TransactionResult> {
+  static async submitTransaction(
+    transaction: Transaction | FeeBumpTransaction
+  ): Promise<TransactionResult> {
     const server = this.getServer();
     const tracer = trace.getTracer('payd-backend');
 
+    const opCount =
+      transaction instanceof FeeBumpTransaction
+        ? transaction.innerTransaction.operations.length
+        : transaction.operations.length;
+
     const span = tracer.startSpan('stellar.submitTransaction', {
       attributes: {
-        'stellar.operation_count': transaction.operations.length,
+        'stellar.operation_count': opCount,
         'stellar.fee': transaction.fee,
+        'stellar.is_fee_bump': transaction instanceof FeeBumpTransaction,
       },
     });
 
@@ -601,5 +696,287 @@ export class StellarService {
       type: 'UnknownError',
       message: error.message || 'Unknown error occurred',
     };
+  }
+
+  /**
+   * Resolve configured max fee per operation (stroops) for fee-bump transactions.
+   */
+  static getMaxFeeBumpStroops(override?: number): number {
+    if (override !== undefined) {
+      if (!Number.isInteger(override) || override <= 0) {
+        throw new Error('maxFeeStroops must be a positive integer');
+      }
+      return override;
+    }
+    const envVal = parseInt(process.env.STELLAR_FEE_BUMP_MAX_FEE_STROOPS || '', 10);
+    return Number.isInteger(envVal) && envVal > 0 ? envVal : DEFAULT_MAX_FEE_BUMP_STROOPS;
+  }
+
+  /**
+   * Resolve configured stuck-transaction pending threshold (ms).
+   */
+  static getStuckPendingThresholdMs(override?: number): number {
+    if (override !== undefined) {
+      if (!Number.isFinite(override) || override < 0) {
+        throw new Error('pendingThresholdMs must be a non-negative finite number');
+      }
+      return override;
+    }
+    const envVal = parseInt(process.env.STELLAR_FEE_BUMP_PENDING_THRESHOLD_MS || '', 10);
+    return Number.isInteger(envVal) && envVal >= 0 ? envVal : DEFAULT_STUCK_THRESHOLD_MS;
+  }
+
+  /**
+   * Compute a valid per-operation fee for a fee-bump wrapping `innerTx`,
+   * strictly enforcing `maxFeeStroops`.
+   */
+  static calculateBumpFeeStroops(
+    innerTx: Transaction,
+    options: Pick<
+      FeeBumpOptions,
+      'newFeeStroops' | 'maxFeeStroops' | 'multiplier' | 'suggestedNetworkFeeStroops'
+    > = {}
+  ): number {
+    const maxFee = this.getMaxFeeBumpStroops(options.maxFeeStroops);
+    const opCount = Math.max(1, innerTx.operations.length);
+    const innerTotalFee = parseInt(innerTx.fee || '100', 10);
+    const innerPerOpFee = Math.ceil(innerTotalFee / opCount);
+
+    if (options.newFeeStroops !== undefined) {
+      if (!Number.isInteger(options.newFeeStroops) || options.newFeeStroops <= 0) {
+        throw new Error('newFeeStroops must be a positive integer');
+      }
+      if (options.newFeeStroops > maxFee) {
+        throw new FeeBumpLimitError(
+          `Requested fee-bump fee (${options.newFeeStroops} stroops/op) exceeds max configured fee (${maxFee} stroops/op)`,
+          options.newFeeStroops,
+          maxFee
+        );
+      }
+      if (options.newFeeStroops <= innerPerOpFee) {
+        throw new Error(
+          `Requested fee-bump fee (${options.newFeeStroops} stroops/op) must exceed inner transaction fee (${innerPerOpFee} stroops/op)`
+        );
+      }
+      return options.newFeeStroops;
+    }
+
+    if (innerPerOpFee >= maxFee) {
+      throw new FeeBumpLimitError(
+        `Inner transaction fee (${innerPerOpFee} stroops/op) is already at or above max fee-bump cap (${maxFee} stroops/op)`,
+        innerPerOpFee,
+        maxFee
+      );
+    }
+
+    const envMultiplier = parseFloat(process.env.STELLAR_FEE_BUMP_MULTIPLIER || '');
+    const multiplier =
+      options.multiplier ??
+      (Number.isFinite(envMultiplier) && envMultiplier > 1
+        ? envMultiplier
+        : DEFAULT_FEE_BUMP_MULTIPLIER);
+
+    const multiplied = Math.ceil(innerPerOpFee * multiplier);
+    const networkSuggested =
+      options.suggestedNetworkFeeStroops !== undefined &&
+      Number.isFinite(options.suggestedNetworkFeeStroops) &&
+      options.suggestedNetworkFeeStroops > 0
+        ? Math.ceil(options.suggestedNetworkFeeStroops)
+        : 0;
+
+    const target = Math.max(multiplied, networkSuggested, innerPerOpFee + 1);
+    return Math.min(target, maxFee);
+  }
+
+  /**
+   * Build and sign a Stellar FeeBumpTransaction wrapping an existing inner Transaction.
+   */
+  static buildFeeBumpTransaction(
+    innerTxOrXdr: Transaction | string,
+    feeSourceKeypair: Keypair,
+    options: FeeBumpOptions = {}
+  ): BuiltFeeBump {
+    const networkPassphrase = this.getNetworkPassphrase();
+    let innerTx: Transaction;
+
+    if (typeof innerTxOrXdr === 'string') {
+      const parsed = TransactionBuilder.fromXDR(innerTxOrXdr, networkPassphrase);
+      if (parsed instanceof FeeBumpTransaction) {
+        throw new Error('Cannot wrap an existing FeeBumpTransaction inside another FeeBumpTransaction');
+      }
+      innerTx = parsed;
+    } else {
+      innerTx = innerTxOrXdr;
+    }
+
+    const bumpedPerOpFeeStroops = this.calculateBumpFeeStroops(innerTx, options);
+    const feeBumpTx = TransactionBuilder.buildFeeBumpTransaction(
+      feeSourceKeypair,
+      String(bumpedPerOpFeeStroops),
+      innerTx,
+      networkPassphrase
+    );
+    feeBumpTx.sign(feeSourceKeypair);
+
+    return {
+      feeBumpTx,
+      originalTxHash: innerTx.hash().toString('hex'),
+      bumpTxHash: feeBumpTx.hash().toString('hex'),
+      originalFeeStroops: parseInt(innerTx.fee || '0', 10),
+      bumpedPerOpFeeStroops,
+      bumpedTotalFeeStroops: parseInt(feeBumpTx.fee || '0', 10),
+    };
+  }
+
+  /**
+   * Build, sign, submit a fee-bump transaction to Horizon, and link the original
+   * transaction hash to the bump transaction in the audit log.
+   */
+  static async submitFeeBumpTransaction(
+    innerTxOrXdr: Transaction | string,
+    feeSourceKeypair: Keypair,
+    options: FeeBumpOptions = {}
+  ): Promise<FeeBumpSubmissionResult> {
+    const built = this.buildFeeBumpTransaction(innerTxOrXdr, feeSourceKeypair, options);
+    const submission = await this.submitTransaction(built.feeBumpTx);
+
+    const auditLink: FeeBumpAuditLink = {
+      originalTxHash: built.originalTxHash,
+      bumpTxHash: submission.hash || built.bumpTxHash,
+      ledger: submission.ledger,
+      envelopeXdr: built.feeBumpTx.toXDR(),
+      resultXdr: submission.resultXdr || '',
+      feeSource: feeSourceKeypair.publicKey(),
+      originalFeeStroops: built.originalFeeStroops,
+      bumpedFeeStroops: built.bumpedTotalFeeStroops,
+      operationCount: built.feeBumpTx.innerTransaction.operations.length,
+      successful: submission.success,
+      reason: options.reason ?? 'stuck_transaction_fee_bump',
+      organizationId: options.organizationId,
+    };
+
+    let auditRecord: unknown;
+    if (options.recordAudit) {
+      auditRecord = await options.recordAudit(auditLink);
+    }
+
+    return {
+      ...submission,
+      originalTxHash: built.originalTxHash,
+      bumpTxHash: auditLink.bumpTxHash,
+      originalFeeStroops: built.originalFeeStroops,
+      bumpedPerOpFeeStroops: built.bumpedPerOpFeeStroops,
+      bumpedTotalFeeStroops: built.bumpedTotalFeeStroops,
+      feeSource: feeSourceKeypair.publicKey(),
+      auditRecord,
+    };
+  }
+
+  /**
+   * Worker/admin path: inspect pending transactions, skip those still within the
+   * pending threshold or already confirmed on Horizon, and fee-bump stuck ones.
+   */
+  static async bumpStuckTransactions(
+    candidates: PendingTransactionCandidate[],
+    feeSourceKeypair: Keypair,
+    options: FeeBumpOptions & {
+      pendingThresholdMs?: number;
+      now?: number;
+    } = {}
+  ): Promise<StuckTransactionBumpReport> {
+    const thresholdMs = this.getStuckPendingThresholdMs(options.pendingThresholdMs);
+    const now = options.now ?? Date.now();
+    const server = this.getServer();
+
+    // Best-effort network fee lookup from Horizon fee_stats
+    let suggestedNetworkFeeStroops = options.suggestedNetworkFeeStroops;
+    if (suggestedNetworkFeeStroops === undefined && typeof (server as any).feeStats === 'function') {
+      try {
+        const stats = await (server as any).feeStats();
+        const p90 = parseInt(stats?.fee_charged?.p90 ?? stats?.max_fee?.p90 ?? '', 10);
+        if (Number.isInteger(p90) && p90 > 0) {
+          suggestedNetworkFeeStroops = p90;
+        }
+      } catch {
+        // Fall back to multiplier-based bump when feeStats is unavailable
+      }
+    }
+
+    const report: StuckTransactionBumpReport = {
+      bumped: [],
+      skipped: [],
+      failed: [],
+    };
+
+    for (const candidate of candidates) {
+      let innerTx: Transaction;
+      try {
+        const parsed = TransactionBuilder.fromXDR(
+          candidate.envelopeXdr,
+          this.getNetworkPassphrase()
+        );
+        if (parsed instanceof FeeBumpTransaction) {
+          throw new Error('Candidate XDR is already a FeeBumpTransaction');
+        }
+        innerTx = parsed;
+      } catch (err) {
+        report.failed.push({
+          originalTxHash: candidate.originalTxHash ?? 'unknown',
+          error: err instanceof Error ? err.message : String(err),
+        });
+        continue;
+      }
+
+      const originalTxHash = candidate.originalTxHash ?? innerTx.hash().toString('hex');
+      const submittedAtMs =
+        candidate.submittedAt instanceof Date
+          ? candidate.submittedAt.getTime()
+          : typeof candidate.submittedAt === 'number'
+            ? candidate.submittedAt
+            : Date.parse(candidate.submittedAt);
+
+      if (!Number.isFinite(submittedAtMs) || now - submittedAtMs < thresholdMs) {
+        report.skipped.push({ originalTxHash, reason: 'below_threshold' });
+        continue;
+      }
+
+      // Check Horizon: if the original tx is already on-chain, skip bumping
+      let alreadyConfirmed = false;
+      try {
+        await server.transactions().transaction(originalTxHash).call();
+        alreadyConfirmed = true;
+      } catch (err: any) {
+        const status = err?.response?.status ?? err?.status;
+        if (status !== undefined && status !== 404) {
+          report.failed.push({
+            originalTxHash,
+            error: `Horizon lookup failed: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          continue;
+        }
+      }
+
+      if (alreadyConfirmed) {
+        report.skipped.push({ originalTxHash, reason: 'already_confirmed' });
+        continue;
+      }
+
+      try {
+        const bumped = await this.submitFeeBumpTransaction(innerTx, feeSourceKeypair, {
+          ...options,
+          suggestedNetworkFeeStroops,
+          reason: candidate.reason ?? options.reason ?? 'stuck_transaction_worker_bump',
+          organizationId: candidate.organizationId ?? options.organizationId,
+        });
+        report.bumped.push(bumped);
+      } catch (err) {
+        report.failed.push({
+          originalTxHash,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return report;
   }
 }

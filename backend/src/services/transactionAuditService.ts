@@ -1,4 +1,4 @@
-import { StellarService } from './stellarService.js';
+import { StellarService, type FeeBumpAuditLink } from './stellarService.js';
 import { pool } from '../config/database.js';
 import { emitTransactionUpdate } from './socketService.js';
 import {
@@ -83,6 +83,47 @@ export class TransactionAuditService {
     });
 
     return record;
+  }
+
+  /**
+   * Record a fee-bump audit entry linking the bump transaction hash back to
+   * the original stuck transaction hash (issue #2004).
+   */
+  static async recordFeeBumpAudit(entry: FeeBumpAuditLink): Promise<AuditRecord> {
+    const metadata = {
+      eventType: 'fee_bump',
+      originalTxHash: entry.originalTxHash,
+      bumpTxHash: entry.bumpTxHash,
+      originalFeeStroops: entry.originalFeeStroops,
+      bumpedFeeStroops: entry.bumpedFeeStroops,
+      feeSource: entry.feeSource,
+      reason: entry.reason ?? 'stuck_transaction_fee_bump',
+      ...(entry.organizationId !== undefined ? { organizationId: entry.organizationId } : {}),
+    };
+
+    const result = await pool.query(
+      `INSERT INTO transaction_audit_logs
+        (tx_hash, ledger_sequence, stellar_created_at, envelope_xdr,
+         result_xdr, source_account, fee_charged, operation_count,
+         memo, successful, metadata)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING *`,
+      [
+        entry.bumpTxHash,
+        entry.ledger,
+        new Date().toISOString(),
+        entry.envelopeXdr,
+        entry.resultXdr,
+        entry.feeSource,
+        entry.bumpedFeeStroops,
+        entry.operationCount,
+        `fee_bump:${entry.originalTxHash.slice(0, 19)}`,
+        entry.successful,
+        JSON.stringify(metadata),
+      ]
+    );
+
+    return result.rows[0];
   }
 
   /**

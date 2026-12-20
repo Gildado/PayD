@@ -93,6 +93,9 @@ const envSchema = z.object({
   STELLAR_MAX_RETRIES: z.string().default('3'),
   STELLAR_RETRY_DELAY_MS: z.string().default('1000'),
   STELLAR_RETRY_DELAY_MAX_MS: z.string().default('10000'),
+  STELLAR_FEE_BUMP_MAX_FEE_STROOPS: z.string().default('100000'),
+  STELLAR_FEE_BUMP_PENDING_THRESHOLD_MS: z.string().default('60000'),
+  STELLAR_FEE_BUMP_MULTIPLIER: z.string().default('2'),
   IDEMPOTENCY_TTL_SECONDS: z.string().default('86400'),
 }).refine((env) => env.JWT_SECRET !== env.JWT_REFRESH_SECRET, {
   message: 'JWT_REFRESH_SECRET must be different from JWT_SECRET',
