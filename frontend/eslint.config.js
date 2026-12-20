@@ -16,6 +16,7 @@ export default tseslint.config(
     'target/packages',
     'src/contracts/*',
     '!src/contracts/util.ts',
+    'src/api/generated',
   ]),
   {
     extends: [
@@ -38,6 +39,8 @@ export default tseslint.config(
     },
     rules: {
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
     },
   },
   {

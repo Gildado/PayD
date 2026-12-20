@@ -2,8 +2,7 @@ import { jest } from '@jest/globals';
 import request from 'supertest';
 import express from 'express';
 
-// Mock TaxService with an explicit factory so the real module (and its
-// database imports) is never executed during controller tests.
+const mockAuditLog = jest.fn();
 const mockGetRuleById = jest.fn();
 const mockUpdateRule = jest.fn();
 const mockCreateRule = jest.fn();

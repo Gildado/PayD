@@ -14,8 +14,10 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
+import { ExportDialog, type ExportDialogSubmitParams } from '../components/ExportDialog';
 import { useNotification } from '../hooks/useNotification';
 import { TableSkeleton } from '../components/DataSkeletons';
 import { EmptyState } from '../components/EmptyState';
@@ -123,12 +125,12 @@ export default function CustomReportBuilder() {
   const [organizationPublicKey, setOrganizationPublicKey] = useState('');
   const [startDate, setStartDate] = useState(() => getDefaultStartDate());
   const [endDate, setEndDate] = useState(() => getDefaultEndDate());
-  const [selectedColumns, setSelectedColumns] =
-    useState<PayrollExportColumnId[]>(DEFAULT_SELECTED_COLUMNS);
+  const [selectedColumns] = useState<PayrollExportColumnId[]>(DEFAULT_SELECTED_COLUMNS);
   const [format, setFormat] = useState<PayrollExportFormat>('excel');
   const [reportName, setReportName] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [exportHistory, setExportHistory] = useState<ExportHistoryEntry[]>([]);
+  const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
 
   // Natural language query state
   const [naturalQuery, setNaturalQuery] = useState('');
@@ -200,6 +202,50 @@ export default function CustomReportBuilder() {
     }
   };
 
+  const handleDialogExport = async (params: ExportDialogSubmitParams) => {
+    if (!organizationPublicKey) {
+      notifyError('Organization public key is required');
+      return;
+    }
+    setIsExporting(true);
+    try {
+      const blob = await exportCustomPayrollReport({
+        organizationPublicKey,
+        startDate: params.startDate || undefined,
+        endDate: params.endDate || undefined,
+        format: params.format,
+        columns: params.columns,
+        reportName: params.reportName,
+      });
+      const ext = params.format === 'csv' ? 'csv' : params.format === 'excel' ? 'xlsx' : 'pdf';
+      const filename = `${params.reportName.trim() || 'payroll-custom-report'}.${ext}`;
+      triggerDownload(blob, filename);
+      saveOrganizationPublicKey(organizationPublicKey);
+
+      recordExportHistoryEntry({
+        filename,
+        format: params.format,
+        rowCount: rows.length,
+        columns: params.columns,
+        organizationPublicKey,
+        startDate: params.startDate,
+        endDate: params.endDate,
+      });
+      setExportHistory(loadExportHistory());
+      notifySuccess('Report exported successfully', `Downloaded ${filename} (${rows.length} rows)`);
+      setIsExportDialogOpen(false);
+    } catch {
+      // Fallback to client-side CSV export if backend fails
+      const fallbackCsv = buildManualExportCsv(rows, params.columns);
+      const blob = new Blob([fallbackCsv], { type: 'text/csv;charset=utf-8;' });
+      triggerDownload(blob, `${params.reportName.trim() || 'payroll'}-fallback.csv`);
+      notifySuccess('Export fallback used', 'Downloaded client-side CSV fallback');
+      setIsExportDialogOpen(false);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto p-6 space-y-8">
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -212,9 +258,13 @@ export default function CustomReportBuilder() {
           </p>
         </div>
         {rows.length > 0 && (
-          <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium ${FRESHNESS_TONE_CLASSES[freshness.tone]}`}>
+          <div
+            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium ${FRESHNESS_TONE_CLASSES[freshness.tone]}`}
+          >
             <Clock className="w-3.5 h-3.5" />
-            <span>{freshness.label}: {freshness.description}</span>
+            <span>
+              {freshness.label}: {freshness.description}
+            </span>
           </div>
         )}
       </div>
@@ -224,10 +274,13 @@ export default function CustomReportBuilder() {
         <div className="p-6 space-y-4">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-indigo-600" />
-            <h2 className="text-xl font-semibold text-gray-900">Natural-Language Payroll Query Assistant</h2>
+            <h2 className="text-xl font-semibold text-gray-900">
+              Natural-Language Payroll Query Assistant
+            </h2>
           </div>
           <p className="text-sm text-gray-600">
-            Ask questions in plain language (e.g., &quot;show failed transactions&quot;, &quot;show USDC payouts&quot;, &quot;search EMP-001&quot;).
+            Ask questions in plain language (e.g., &quot;show failed transactions&quot;, &quot;show
+            USDC payouts&quot;, &quot;search EMP-001&quot;).
           </p>
           <form onSubmit={handleNlQuerySubmit} className="flex gap-3">
             <div className="relative flex-1">
@@ -291,7 +344,9 @@ export default function CustomReportBuilder() {
           <div className="p-6 space-y-4">
             <h3 className="font-semibold text-lg text-gray-900">Export Settings</h3>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Organization Public Key</label>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Organization Public Key
+              </label>
               <input
                 type="text"
                 className="w-full border border-gray-300 rounded-lg p-2 text-sm"
@@ -310,14 +365,27 @@ export default function CustomReportBuilder() {
                 placeholder="Monthly Payroll"
               />
             </div>
-            <Button
-              onClick={handleExportCustom}
-              disabled={isExporting || !organizationPublicKey}
-              className="w-full"
-            >
-              {isExporting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <FileDown className="w-4 h-4 mr-2" />}
-              Export Report
-            </Button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setIsExportDialogOpen(true)}
+                disabled={!organizationPublicKey}
+                className="flex-1"
+                data-testid="open-export-dialog-btn"
+              >
+                <SlidersHorizontal className="w-4 h-4 mr-2" />
+                Configure & Export...
+              </Button>
+              <Button
+                onClick={handleExportCustom}
+                disabled={isExporting || !organizationPublicKey}
+                className="flex-1"
+              >
+                {isExporting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <FileDown className="w-4 h-4 mr-2" />}
+                Quick Export
+              </Button>
+            </div>
           </div>
         </Card>
 
@@ -352,9 +420,13 @@ export default function CustomReportBuilder() {
                           {r.txHash.slice(0, 10)}...
                         </td>
                         <td className="py-2">{r.employeeId || '—'}</td>
-                        <td className="py-2 font-medium">{formatCurrency(r.amount, r.assetCode)}</td>
+                        <td className="py-2 font-medium">
+                          {formatCurrency(r.amount, r.assetCode)}
+                        </td>
                         <td className="py-2">
-                          <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${formatStatusTone(r.successful)}`}>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-xs font-semibold ${formatStatusTone(r.successful)}`}
+                          >
                             {r.successful ? 'Success' : 'Failed'}
                           </span>
                         </td>
@@ -367,6 +439,14 @@ export default function CustomReportBuilder() {
           </div>
         </Card>
       </div>
+
+      <ExportDialog
+        isOpen={isExportDialogOpen}
+        onClose={() => setIsExportDialogOpen(false)}
+        onExport={handleDialogExport}
+        initialReportName={reportName || 'payroll-custom-report'}
+        isExporting={isExporting}
+      />
     </div>
   );
 }

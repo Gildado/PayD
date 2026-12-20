@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
+import { z } from 'zod';
 import { TaxService } from '../services/taxService.js';
+import logger from '../utils/logger.js';
 
 const taxService = new TaxService();
 
@@ -64,16 +66,12 @@ export class TaxController {
         .json({ error: 'Missing required fields: organization_id, name, type, value' });
     }
 
-    if (!['percentage', 'fixed'].includes(type)) {
-      return res.status(400).json({ error: 'Type must be "percentage" or "fixed"' });
-    }
+    const parsed = createTaxRuleSchema.safeParse(body);
+    if (!parsed.success) return validationError(res, parsed.error);
 
-    if (typeof value !== 'number' || value < 0) {
-      return res.status(400).json({ error: 'Value must be a non-negative number' });
-    }
-
-    if (type === 'percentage' && value > 100) {
-      return res.status(400).json({ error: 'Percentage value must be between 0 and 100' });
+    const dto = parsed.data;
+    if (organizationMismatch(req, dto.organization_id)) {
+      return res.status(403).json({ error: 'Access denied: Organization mismatch' });
     }
 
     const rawFrom = effective_from !== undefined ? effective_from : effectiveFrom;
@@ -150,6 +148,13 @@ export class TaxController {
 
       const rules = await taxService.getRules(Number(organizationId), includeInactive === 'true');
 
+    const { organizationId, includeInactive } = parsed.data;
+    if (organizationMismatch(req, organizationId)) {
+      return res.status(403).json({ error: 'Access denied: Organization mismatch' });
+    }
+
+    try {
+      const rules = await taxService.getRules(organizationId, includeInactive === 'true');
       res.json({ data: rules, count: rules.length });
     } catch (error: any) {
       console.error('Get tax rules error:', error);
@@ -166,19 +171,13 @@ export class TaxController {
    */
   static async updateRule(req: Request, res: Response) {
     const { id } = req.params;
-    const updates = req.body;
-
     if (!id) {
       return res.status(400).json({ error: 'Rule ID is required' });
     }
 
-    if (updates.type && !['percentage', 'fixed'].includes(updates.type)) {
-      return res.status(400).json({ error: 'Type must be "percentage" or "fixed"' });
-    }
-
-    if (updates.value !== undefined && (typeof updates.value !== 'number' || updates.value < 0)) {
-      return res.status(400).json({ error: 'Value must be a non-negative number' });
-    }
+    const parsed = updateTaxRuleSchema.safeParse(bodyRecord(req));
+    if (!parsed.success) return validationError(res, parsed.error);
+    const updates = parsed.data;
 
     const hasFromField =
       updates.effective_from !== undefined || updates.effectiveFrom !== undefined;
@@ -208,8 +207,8 @@ export class TaxController {
     }
 
     try {
-      // When type is changing, validate that the effective value is legal for the new type.
-      // If value is not in this request, read the existing rule's value first.
+      // When type is changing, validate that the effective value is legal for
+      // the new type. If value is not in this request, read the existing rule.
       if (updates.type) {
         let effectiveValue: number | undefined = updates.value;
         if (effectiveValue === undefined) {
@@ -261,21 +260,19 @@ export class TaxController {
    */
   static async deleteRule(req: Request, res: Response) {
     const { id } = req.params;
-
     if (!id) {
       return res.status(400).json({ error: 'Rule ID is required' });
     }
 
     try {
       const deleted = await taxService.deleteRule(Number(id));
-
       if (!deleted) {
         return res.status(404).json({ error: 'Tax rule not found' });
       }
 
       res.json({ message: 'Tax rule deactivated successfully' });
     } catch (error: any) {
-      console.error('Delete tax rule error:', error);
+      logger.error('Failed to delete tax rule', error);
       res.status(500).json({ error: error.message });
     }
   }
@@ -293,8 +290,12 @@ export class TaxController {
         .json({ error: 'Missing required fields: organization_id, gross_amount' });
     }
 
-    if (typeof gross_amount !== 'number' || gross_amount < 0) {
-      return res.status(400).json({ error: 'gross_amount must be a non-negative number' });
+    const parsed = calculateDeductionsSchema.safeParse(body);
+    if (!parsed.success) return validationError(res, parsed.error);
+
+    const { organization_id, gross_amount } = parsed.data;
+    if (organizationMismatch(req, organization_id)) {
+      return res.status(403).json({ error: 'Access denied: Organization mismatch' });
     }
 
     const rawPayDate = pay_date !== undefined ? pay_date : payDate;
@@ -336,23 +337,29 @@ export class TaxController {
    */
   static async getReport(req: Request, res: Response) {
     const { organizationId, periodStart, periodEnd } = req.query;
-
     if (!organizationId || !periodStart || !periodEnd) {
       return res.status(400).json({
         error: 'Required query parameters: organizationId, periodStart, periodEnd',
       });
     }
 
+    const parsed = taxReportQuerySchema.safeParse(req.query);
+    if (!parsed.success) return validationError(res, parsed.error);
+
+    const reportQuery = parsed.data;
+    if (organizationMismatch(req, reportQuery.organizationId)) {
+      return res.status(403).json({ error: 'Access denied: Organization mismatch' });
+    }
+
     try {
       const report = await taxService.generateReport(
-        Number(organizationId),
-        periodStart as string,
-        periodEnd as string
+        reportQuery.organizationId,
+        reportQuery.periodStart,
+        reportQuery.periodEnd
       );
-
       res.json(report);
     } catch (error: any) {
-      console.error('Generate tax report error:', error);
+      logger.error('Failed to generate tax report', error);
       res.status(500).json({ error: error.message });
     }
   }

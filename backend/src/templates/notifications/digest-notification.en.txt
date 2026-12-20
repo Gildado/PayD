@@ -1,0 +1,20 @@
+{{digestTitle}}
+================
+{{organizationName}} | {{windowRange}}
+
+Dear {{recipientName}},
+
+{{totalEvents}} notifications were grouped in this {{categoryLabel}} digest.
+
+SUMMARY BY EVENT TYPE
+---------------------
+{{eventTypeCountsText}}
+
+RECENT ACTIVITY
+---------------
+{{itemsText}}
+
+{{actionLinkText}}
+
+---
+This is an automated digest from {{organizationName}}.
