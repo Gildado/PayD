@@ -144,6 +144,81 @@ Run the integration tests:
 npm test -- performanceBonusFeature.test.ts
 ```
 
+## Large Bonus Approval Workflow
+
+Organizations can configure a per-organization bonus approval threshold. Any bonus
+whose amount is **strictly greater** than the configured threshold enters the
+`pending_approval` state instead of being payable immediately. Bonuses equal to
+the threshold do **not** require approval.
+
+### Settings API
+
+```http
+GET /api/v1/payroll-bonus/approval-settings
+Authorization: Bearer <employer-jwt>
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "enabled": true,
+    "threshold": 1000,
+    "approverEmails": ["finance@acme.com"]
+  }
+}
+```
+
+```http
+PUT /api/v1/payroll-bonus/approval-settings
+Authorization: Bearer <employer-jwt>
+Content-Type: application/json
+
+{
+  "enabled": true,
+  "threshold": 1000,
+  "approverEmails": ["finance@acme.com"]
+}
+```
+
+- `threshold: null` disables threshold-based approvals.
+- `enabled: false` pauses the workflow without losing the threshold.
+- Approvers are all `EMPLOYER` users in the organization plus any configured
+  `approverEmails`. Configured emails receive an email notification whenever a
+  bonus enters `pending_approval`.
+
+### Approval API
+
+```http
+GET  /api/v1/payroll-bonus/approvals/pending?page=1&limit=20
+POST /api/v1/payroll-bonus/items/{itemId}/approve
+POST /api/v1/payroll-bonus/items/{itemId}/reject
+Content-Type: application/json
+
+{ "reason": "Rejected because ..." }
+```
+
+- Approving or rejecting writes a `bonus_approved` or `bonus_rejected` entry to
+  `payroll_audit_logs` (actor, amount, threshold, reason, IP/user agent).
+- Executing a payroll run (`POST /api/v1/payroll-bonus/runs/{id}/execute`) is
+  blocked with `409 Conflict` while any bonus in the run is `pending_approval`.
+- The payroll worker also refuses to execute runs with pending-approval bonuses
+  and skips rejected bonus items.
+
+### Data model
+
+`payroll_items.approval_status` is one of:
+`not_required`, `pending_approval`, `approved`, `rejected`.
+
+### Testing
+
+The threshold boundary, approval/rejection audit entries, and approver
+notifications are covered by:
+
+```bash
+npm test -- bonusApprovalService.test.ts payrollBonusController.approval.test.ts
+```
+
 ## Implementation Details
 
 **Modified Files:**
