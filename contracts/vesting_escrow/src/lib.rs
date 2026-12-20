@@ -556,6 +556,12 @@ impl VestingContract {
             .unwrap_or(1)
     }
 
+    /// Returns the deployed contract version as a string (canonical getter).
+    pub fn deployed_version(env: Env) -> String {
+        let version_num = Self::get_version(env.clone());
+        String::from_str(&env, &format!("{}", version_num))
+    }
+
     /// Marks the contract as upgraded to a new version (admin only).
     /// Used for tracking contract state evolution and enabling state migrations.
     pub fn mark_upgrade(env: Env, new_version: u32) -> Result<(), ContractError> {

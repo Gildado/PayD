@@ -349,6 +349,11 @@ impl OrgUsdContract {
         soroban_sdk::String::from_str(&env, VERSION)
     }
 
+    /// Returns the deployed contract version (canonical getter).
+    pub fn deployed_version(env: Env) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(&env, VERSION)
+    }
+
     /// Contract author / organization (SEP-0034).
     pub fn author(env: Env) -> soroban_sdk::String {
         soroban_sdk::String::from_str(&env, env!("CARGO_PKG_AUTHORS"))

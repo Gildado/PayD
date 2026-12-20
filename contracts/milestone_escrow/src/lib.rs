@@ -176,6 +176,11 @@ impl MilestoneEscrowContract {
         String::from_str(&env, VERSION)
     }
 
+    /// Returns the deployed contract version (canonical getter).
+    pub fn deployed_version(env: Env) -> String {
+        String::from_str(&env, VERSION)
+    }
+
     pub fn author(env: Env) -> String {
         String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
     }
