@@ -253,11 +253,13 @@ export const payrollWorker = new Worker<PayrollJobData>(
               throw new Error(`Employee ${item.employee_id} has no wallet address`);
             }
 
-            // Calculate tax deductions based on organization's tax rules
-            // This applies federal, state, and local tax rates as configured
+            // Calculate tax deductions based on the rules in force on the pay date
+            // (period_end), so historical runs remain reproducible after rule changes.
+            const payDate = payroll_run.period_end;
             const taxResult = await taxService.calculateDeductions(
               payroll_run.organization_id,
-              parseFloat(item.amount)
+              parseFloat(item.amount),
+              payDate
             );
 
             // Log tax calculations for transparency and debugging
@@ -278,7 +280,8 @@ export const payrollWorker = new Worker<PayrollJobData>(
                   deduction.deducted_amount,
                   taxResult.net_amount,
                   payroll_run.period_start.toISOString(),
-                  payroll_run.period_end.toISOString()
+                  payroll_run.period_end.toISOString(),
+                  payDate
                 );
               }
             }

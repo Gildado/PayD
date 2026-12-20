@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals';
 import request from 'supertest';
 import express from 'express';
 
@@ -11,7 +12,7 @@ const mockDeleteRule = jest.fn();
 const mockCalculateDeductions = jest.fn();
 const mockGenerateReport = jest.fn();
 
-jest.mock('../../services/taxService', () => ({
+jest.unstable_mockModule('../../services/taxService.js', () => ({
   TaxService: jest.fn().mockImplementation(() => ({
     getRuleById: mockGetRuleById,
     updateRule: mockUpdateRule,
@@ -23,7 +24,7 @@ jest.mock('../../services/taxService', () => ({
   })),
 }));
 
-import taxRoutes from '../../routes/taxRoutes.js';
+const { default: taxRoutes } = await import('../../routes/taxRoutes.js');
 
 const app = express();
 app.use(express.json());
@@ -184,5 +185,124 @@ describe('PUT /api/taxes/rules/:id — basic validation', () => {
     mockUpdateRule.mockResolvedValue(null);
 
     await request(app).put('/api/taxes/rules/999').send({ name: 'X' }).expect(404);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Effective dates and pay-date selection
+// ---------------------------------------------------------------------------
+describe('tax rules effective dates', () => {
+  it('passes effective_from and effective_to through on create', async () => {
+    mockCreateRule.mockResolvedValue({
+      ...baseRule,
+      effective_from: '2025-01-01',
+      effective_to: '2025-06-30',
+    });
+
+    const res = await request(app)
+      .post('/api/taxes/rules')
+      .send({
+        organization_id: 1,
+        name: 'Income Tax',
+        type: 'percentage',
+        value: 20,
+        effective_from: '2025-01-01',
+        effective_to: '2025-06-30',
+      })
+      .expect(201);
+
+    expect(res.body.effective_from).toBe('2025-01-01');
+    expect(mockCreateRule).toHaveBeenCalledWith(
+      expect.objectContaining({
+        effective_from: '2025-01-01',
+        effective_to: '2025-06-30',
+      })
+    );
+  });
+
+  it('rejects a create request whose effective_to precedes effective_from', async () => {
+    const res = await request(app)
+      .post('/api/taxes/rules')
+      .send({
+        organization_id: 1,
+        name: 'Income Tax',
+        type: 'percentage',
+        value: 20,
+        effective_from: '2025-07-01',
+        effective_to: '2025-06-30',
+      })
+      .expect(400);
+
+    expect(res.body.error).toMatch(/effective_to/i);
+    expect(mockCreateRule).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 when createRule reports an overlap', async () => {
+    const overlap = new Error('Tax rule effective dates overlap an existing rule');
+    overlap.name = 'TaxRuleOverlapError';
+    mockCreateRule.mockRejectedValue(overlap);
+
+    const res = await request(app)
+      .post('/api/taxes/rules')
+      .send({
+        organization_id: 1,
+        name: 'Income Tax',
+        type: 'percentage',
+        value: 25,
+        effective_from: '2025-01-01',
+        effective_to: '2025-12-31',
+      })
+      .expect(409);
+
+    expect(res.body.error).toMatch(/overlap/i);
+  });
+
+  it('returns 409 when updateRule reports an overlap', async () => {
+    const overlap = new Error('Tax rule effective dates overlap an existing rule');
+    overlap.name = 'TaxRuleOverlapError';
+    mockUpdateRule.mockRejectedValue(overlap);
+
+    const res = await request(app)
+      .put('/api/taxes/rules/1')
+      .send({ effective_from: '2025-01-01', effective_to: '2025-12-31' })
+      .expect(409);
+
+    expect(res.body.error).toMatch(/overlap/i);
+  });
+
+  it('passes pay_date to calculateDeductions', async () => {
+    mockCalculateDeductions.mockResolvedValue({
+      gross_amount: 1000,
+      deductions: [],
+      total_tax: 0,
+      net_amount: 1000,
+      pay_date: '2025-03-15',
+    });
+
+    const res = await request(app)
+      .post('/api/taxes/calculate')
+      .send({ organization_id: 1, gross_amount: 1000, pay_date: '2025-03-15' })
+      .expect(200);
+
+    expect(res.body.pay_date).toBe('2025-03-15');
+    expect(mockCalculateDeductions).toHaveBeenCalledWith(1, 1000, '2025-03-15');
+  });
+
+  it('rejects an invalid pay_date before calculating', async () => {
+    const res = await request(app)
+      .post('/api/taxes/calculate')
+      .send({ organization_id: 1, gross_amount: 1000, pay_date: 'not-a-date' })
+      .expect(400);
+
+    expect(res.body.error).toMatch(/pay_date/i);
+    expect(mockCalculateDeductions).not.toHaveBeenCalled();
+  });
+
+  it('filters rule listing by payDate when supplied', async () => {
+    mockGetRules.mockResolvedValue([{ ...baseRule, effective_from: '2025-01-01' }]);
+
+    await request(app).get('/api/taxes/rules?organizationId=1&payDate=2025-03-15').expect(200);
+
+    expect(mockGetRules).toHaveBeenCalledWith(1, false, '2025-03-15');
   });
 });
