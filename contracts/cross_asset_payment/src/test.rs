@@ -1360,3 +1360,119 @@ fn test_cross_asset_replay_idempotence() {
     let result = client.try_complete_payment(&admin, &payment_id, &recipient);
     assert!(result.is_err(), "cannot re-complete an already completed payment");
 }
+
+/// Comprehensive test: verify that EVERY mutating entrypoint is rejected while paused,
+/// and that read-only getters still work correctly during pause.
+#[test]
+fn test_all_mutating_entrypoints_rejected_while_paused() {
+    let (env, admin, _pauser, token, client) = setup();
+
+    // Pause the contract
+    client.mock_all_auths().set_paused(true);
+    assert!(client.is_paused());
+
+    // All read-only operations MUST still work while paused
+    let _ = client.get_admin();
+    let _ = client.get_pending_admin();
+
+    // The pause getter itself must work
+    assert!(client.is_paused());
+
+    // Name/version/author must work
+    let _ = client.name();
+    let _ = client.version();
+    let _ = client.author();
+    let _ = client.deployed_version();
+    let _ = client.upgrade_history();
+
+    // All MUTATING operations must be rejected with ContractPaused error
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    assert_eq!(
+        client.mock_all_auths().try_initiate_payment(
+            &sender,
+            &recipient,
+            &token,
+            100,
+            100,
+        ),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "initiate_payment() should reject while paused"
+    );
+
+    // Need to create a payment while unpaused to test other operations
+    client.mock_all_auths().set_paused(false);
+    let payment_id = client.mock_all_auths().initiate_payment(
+        &sender,
+        &recipient,
+        &token,
+        100,
+        100,
+    );
+    client.mock_all_auths().set_paused(true);
+
+    // Now test mutation operations on the payment
+    assert_eq!(
+        client.mock_all_auths().try_update_status(&payment_id, &symbol_short!("active")),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "update_status() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_complete_payment(&admin, &payment_id, &recipient),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "complete_payment() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_fail_payment(&payment_id, &symbol_short!("failed")),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "fail_payment() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_expire_payment(&payment_id),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "expire_payment() should reject while paused"
+    );
+
+    // Admin-only mutations must be rejected due to pause
+    let new_admin = Address::generate(&env);
+    assert_eq!(
+        client.mock_all_auths().try_propose_admin_transfer(&new_admin),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "propose_admin_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_accept_admin_transfer(),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "accept_admin_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_cancel_admin_transfer(),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "cancel_admin_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_bump_ttl(),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "bump_ttl() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_mark_upgrade(&"2.0.0".into()),
+        Err(Ok(CrossAssetPaymentError::ContractPaused)),
+        "mark_upgrade() should reject while paused"
+    );
+
+    // Unpause and verify operations resume
+    client.mock_all_auths().set_paused(false);
+    assert!(!client.is_paused());
+
+    // Should be able to call operations again
+    assert!(client.mock_all_auths().try_update_status(&payment_id, &symbol_short!("active")).is_ok());
+}

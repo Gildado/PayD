@@ -212,14 +212,13 @@ impl AssetPathPaymentContract {
             .unwrap_or_else(|| Vec::new(&env))
     }
 
-    #[allow(clippy::expect_used)]
     pub fn mark_upgrade(env: Env, new_version: String) -> Result<(), PathPaymentError> {
         Self::require_admin(&env);
         let admin: Address = env
             .storage()
             .persistent()
             .get(&DataKey::Admin)
-            .expect("Admin not set; contract may not be initialized");
+            .ok_or(PathPaymentError::NotInitialized)?;
         let previous_version = Self::deployed_version(env.clone());
         if previous_version == new_version {
             return Err(PathPaymentError::UpgradeVersionUnchanged);
@@ -275,7 +274,7 @@ impl AssetPathPaymentContract {
             .storage()
             .persistent()
             .get(&DataKey::Admin)
-            .expect("Admin not set; contract may not be initialized");
+            .ok_or(PathPaymentError::NotInitialized)?;
         ContractStatusChangedEvent { paused, admin }.publish(&env);
         Ok(())
     }
