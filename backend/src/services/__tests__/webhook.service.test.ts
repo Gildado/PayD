@@ -1,24 +1,19 @@
-import axios from 'axios';
-import { pool } from '../../config/database.js';
-import { WEBHOOK_EVENTS, WebhookService } from '../webhook.service.js';
+import crypto from 'crypto';
+import { jest } from '@jest/globals';
 
-jest.mock('axios', () => ({
-  __esModule: true,
-  default: {
-    post: jest.fn(),
-  },
+const mockedAxiosPost = jest.fn();
+const mockedQuery = jest.fn();
+
+jest.unstable_mockModule('axios', () => ({
+  default: { post: mockedAxiosPost },
+}));
+jest.unstable_mockModule('../../config/database.js', () => ({
+  pool: { query: mockedQuery },
 }));
 
-jest.mock('../../config/database.js', () => ({
-  __esModule: true,
-  pool: {
-    query: jest.fn(),
-  },
-}));
+const { WEBHOOK_EVENTS, WebhookService } = await import('../webhook.service.js');
 
 describe('WebhookService', () => {
-  const mockedAxiosPost = axios.post as jest.Mock;
-  const mockedQuery = pool.query as jest.Mock;
   const subscription = {
     id: 'sub_123',
     organization_id: 77,
@@ -35,7 +30,7 @@ describe('WebhookService', () => {
     mockedAxiosPost.mockReset();
     mockedQuery.mockReset();
     mockedQuery.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT * FROM webhook_subscriptions')) {
+      if (sql.includes('FROM webhook_subscriptions')) {
         return { rows: [subscription] };
       }
 
@@ -122,7 +117,6 @@ describe('WebhookService', () => {
   });
 
   it('includes correct signature for webhook payload', async () => {
-    const crypto = require('crypto');
     mockedAxiosPost.mockResolvedValue({ status: 200 });
 
     const payload = { paymentId: 'pay_999' };
@@ -143,5 +137,51 @@ describe('WebhookService', () => {
         }),
       })
     );
+  });
+
+  it('signs with both active secrets during the overlap window', async () => {
+    mockedAxiosPost.mockResolvedValue({ status: 200 });
+    const previousSecret = 'old-webhook-secret';
+    const newSecret = 'new-webhook-secret';
+    mockedQuery.mockResolvedValueOnce({
+      rows: [{ ...subscription, secret: newSecret, previous_secret: previousSecret }],
+    });
+
+    await WebhookService.dispatch(WEBHOOK_EVENTS.PAYMENT_COMPLETED, 77, { paymentId: 'pay_012' });
+
+    const [url, payload, options] = mockedAxiosPost.mock.calls[0];
+    expect(options.headers['X-PayD-Signature']).toBe(
+      `sha256=${crypto.createHmac('sha256', newSecret).update(payload).digest('hex')}`
+    );
+    expect(options.headers['X-PayD-Signature-Previous']).toBe(
+      `sha256=${crypto.createHmac('sha256', previousSecret).update(payload).digest('hex')}`
+    );
+    expect(url).toBe(subscription.url);
+  });
+
+  it('omits the previous signature once the overlap has expired', async () => {
+    mockedAxiosPost.mockResolvedValue({ status: 200 });
+    mockedQuery.mockResolvedValueOnce({
+      rows: [{ ...subscription, previous_secret: null }],
+    });
+
+    await WebhookService.dispatch(WEBHOOK_EVENTS.PAYMENT_COMPLETED, 77, { paymentId: 'pay_013' });
+
+    const [, , options] = mockedAxiosPost.mock.calls[0];
+    expect(options.headers).not.toHaveProperty('X-PayD-Signature-Previous');
+  });
+
+  it('expires the old secret at the configured overlap and scopes rotation to the organization', async () => {
+    mockedQuery.mockResolvedValueOnce({ rows: [{ id: subscription.id }] });
+
+    await expect(
+      WebhookService.rotateSecret('sub_123', 77, 'n'.repeat(32), 48)
+    ).resolves.toBe(true);
+
+    expect(mockedQuery).toHaveBeenCalledWith(
+      expect.stringContaining("NOW() + ($3 * INTERVAL '1 hour')"),
+      ['sub_123', 77, 48, 'n'.repeat(32)]
+    );
+    expect(mockedQuery.mock.calls[0]?.[0]).toContain('WHERE id = $1 AND organization_id = $2');
   });
 });

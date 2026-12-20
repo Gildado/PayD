@@ -28,6 +28,17 @@ threshold — across all 8 contracts, without waiting for an on-chain error.
   cover all five status classifications against a mocked RPC server — no
   live network or contract required to verify the classification logic.
 
+## API alerts
+
+`POST /api/v1/storage-rent/entries/check` accepts `entries` containing
+`contractLabel` and `ledgerKeyXdr` values, returns each TTL check, and
+dispatches the `storage.rent.expiring` webhook event when an entry is within
+the alert window. The route is organization-scoped and requires an employer
+JWT. `STORAGE_RENT_ALERT_DAYS` configures the default alert window (14 days);
+the request can override it with `alertDays`. Alerts are persisted by
+organization, key, and expiry ledger so repeated checks do not notify twice
+for the same entry expiry.
+
 ## Wiring it into a scheduled check
 
 The module takes ledger-key XDR + a human label per entry you want

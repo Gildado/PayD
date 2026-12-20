@@ -46,28 +46,34 @@ const correlationIdFormat = winston.format((info) => {
 export const SENSITIVE_DENY_LIST = new Set([
   'password',
   'token',
-  'accessToken',
-  'refreshToken',
+  'accesstoken',
+  'refreshtoken',
   'secret',
-  'sponsorSecret',
-  'sponsor_secret',
-  'privateKey',
-  'private_key',
-  'secretKey',
-  'secret_key',
+  'sponsorsecret',
+  'privatekey',
+  'secretkey',
   'seed',
   'ssn',
-  'taxId',
-  'tax_id',
-  'nationalId',
-  'national_id',
+  'taxid',
+  'nationalid',
   'email',
   'authorization',
   'cookie',
+  'apikey',
 ]);
+
+const SECRET_SEED_PATTERN = /\bS[A-Z2-7]{55}\b/g;
+const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
+
+function redactString(value: string): string {
+  return value
+    .replace(SECRET_SEED_PATTERN, '[REDACTED]')
+    .replace(BEARER_TOKEN_PATTERN, 'Bearer [REDACTED]');
+}
 
 export function redactSensitiveData(obj: unknown, seen = new WeakSet()): unknown {
   if (obj === null || obj === undefined) return obj;
+  if (typeof obj === 'string') return redactString(obj);
   if (typeof obj !== 'object') return obj;
 
   if (seen.has(obj as object)) return '[Circular]';
@@ -79,10 +85,16 @@ export function redactSensitiveData(obj: unknown, seen = new WeakSet()): unknown
 
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
-    if (SENSITIVE_DENY_LIST.has(key.toLowerCase()) || SENSITIVE_DENY_LIST.has(key)) {
+    const normalizedKey = key.replace(/[-_]/g, '').toLowerCase();
+    if (
+      SENSITIVE_DENY_LIST.has(normalizedKey) ||
+      /(password|token|secret|privatekey|seed|authorization|cookie)/.test(normalizedKey)
+    ) {
       result[key] = '[REDACTED]';
     } else if (typeof value === 'object' && value !== null) {
       result[key] = redactSensitiveData(value, seen);
+    } else if (typeof value === 'string') {
+      result[key] = redactString(value);
     } else {
       result[key] = value;
     }

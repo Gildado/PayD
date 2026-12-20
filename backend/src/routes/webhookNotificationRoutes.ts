@@ -1,5 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { webhookNotificationService } from '../services/webhookNotificationService.js';
+import { WebhookService } from '../services/webhook.service.js';
 import logger from '../utils/logger.js';
 import { z } from 'zod';
 
@@ -32,6 +33,11 @@ const updateSubscriptionSchema = z.object({
   events: z.array(z.string()).min(1, 'At least one event type is required').optional(),
   isActive: z.boolean().optional(),
   description: z.string().nullable().optional(),
+});
+
+const rotateSecretSchema = z.object({
+  newSecret: z.string().min(32).max(256),
+  overlapHours: z.number().int().min(1).max(720).optional(),
 });
 
 const testEndpointSchema = z.object({
@@ -185,6 +191,45 @@ router.get(
       });
     } catch (error) {
       logger.error('Failed to get webhook subscription', { error });
+      next(error);
+    }
+  }
+);
+
+router.post(
+  '/subscriptions/:id/rotate-secret',
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const { newSecret, overlapHours } = rotateSecretSchema.parse(req.body);
+      const organizationId = req.user?.organizationId;
+      if (!organizationId) {
+        res.status(403).json({ success: false, error: 'Organization is required' });
+        return;
+      }
+
+      const rotated = await WebhookService.rotateSecret(
+        z.string().parse(req.params.id),
+        organizationId,
+        newSecret,
+        overlapHours
+      );
+      if (!rotated) {
+        res.status(404).json({ success: false, error: 'Webhook subscription not found' });
+        return;
+      }
+
+      res.json({
+        success: true,
+        data: {
+          overlapExpiresAt: new Date(Date.now() + (overlapHours ?? 24) * 60 * 60 * 1000),
+        },
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({ success: false, error: 'Validation failed', details: error.issues });
+        return;
+      }
+      logger.error('Failed to rotate webhook subscription secret', { error });
       next(error);
     }
   }
