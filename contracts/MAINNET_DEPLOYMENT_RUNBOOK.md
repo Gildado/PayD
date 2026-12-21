@@ -231,6 +231,25 @@ echo "export CROSS_ASSET_PAYMENT_ID=$CROSS_ASSET_PAYMENT_ID" >> .env.mainnet
 
 After all contracts are deployed, run these verification tests:
 
+#### Automated read-only verification
+
+Set real contract IDs and deployed versions in `environments.toml`, then run:
+
+```bash
+python3 scripts/verify_deployed_contracts.py \
+  --environment production \
+  --source-account official-team-account
+```
+
+The script reads each configured contract ID from the selected environment and
+checks its `name` and `version` getters. It also checks `get_admin` and
+`is_paused` where those getters are supported, comparing optional `admin` and
+`paused` values if they are set in the contract's environment entry. All calls
+use `--send no`; failures are shown in a Markdown pass/fail table and return a
+non-zero exit status. Replace the example IDs and versions in
+`environments.toml` before relying on the result. Python 3.11+ is required, or
+install `tomli` when using an older Python version.
+
 ```bash
 # 1. Verify all contracts are live and responding
 for CONTRACT_ID in $ORGUSD_CONTRACT_ID $SMART_WALLET_CONTRACT_ID \

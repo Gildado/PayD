@@ -116,6 +116,28 @@ CI checks both generated outputs and runs Clippy on contract libraries. The
 workspace denies `panic!`, `.unwrap()`, and `.expect()` in contract libraries;
 existing exceptions are scoped to the functions that still rely on those paths.
 
+## Reproducible WASM verification
+
+For an auditor to verify a deployed contract, configure its real `id` in
+`environments.toml` and run:
+
+```bash
+python3 scripts/verify_reproducible_wasm.py --contract vesting_escrow --environment production
+```
+
+The script uses the pinned Rust toolchain and `Cargo.lock`, builds the selected
+contract into two separate clean target directories, prints both local SHA-256
+hashes and the on-chain WASM hash, and succeeds only when all three match. It
+does not reuse build artifacts. Run it independently for each contract being
+audited. Python 3.11+ is required, or install `tomli` when using an older Python
+version.
+
+The script checks can be run without a network or Cargo build:
+
+```bash
+python3.11 -m unittest discover -s scripts -p 'test_*.py'
+```
+
 ---
 
 ## Contract Architecture (Issue #1758)
