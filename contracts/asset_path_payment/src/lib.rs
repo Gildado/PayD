@@ -28,9 +28,10 @@ pub enum PathPaymentError {
     SelfPayment = 15,
     LedgerReplayDetected = 16,
     UpgradeVersionUnchanged = 17,
-    /// `expire_path_payment` was called before the payment's timeout ledger passed,
-    /// or for a payment that has no recorded expiry.
-    PaymentNotExpired = 18,
+    SameAdmin = 18,
+    NoPendingAdminTransfer = 19,
+    NotProposedAdmin = 20,
+    AdminTransferExpired = 21,
 }
 
 /// Storage keys
@@ -45,8 +46,7 @@ pub enum DataKey {
     LastPaymentLedger(Address),
     ContractVersion,
     UpgradeHistory,
-    /// Ledger sequence after which the payment with this id may be expired.
-    PaymentExpiry(u64),
+    PendingAdmin,
 }
 
 /// Path hop representing intermediate asset in path payment
@@ -159,6 +159,35 @@ pub struct UpgradeRecord {
     pub timestamp: u64,
 }
 
+/// Stored under [`DataKey::PendingAdmin`] for two-step admin transfer with expiry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct PendingAdminTransfer {
+    pub proposed: Address,
+    pub expires_after_ledger: u32,
+}
+
+/// Emitted when a two-step admin transfer is proposed.
+#[contractevent]
+pub struct AdminTransferProposedEvent {
+    pub current_admin: Address,
+    pub proposed_admin: Address,
+}
+
+/// Emitted when the proposed admin accepts the transfer.
+#[contractevent]
+pub struct AdminTransferAcceptedEvent {
+    pub old_admin: Address,
+    pub new_admin: Address,
+}
+
+/// Emitted when the current admin cancels a pending transfer.
+#[contractevent]
+pub struct AdminTransferCancelledEvent {
+    pub admin: Address,
+    pub cancelled_admin: Address,
+}
+
 const PERSISTENT_TTL_THRESHOLD: u32 = 20_000;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 120_000;
 const PAYMENT_TTL_THRESHOLD: u32 = 100_000;
@@ -166,6 +195,8 @@ const PAYMENT_TTL_EXTEND_TO: u32 = 1_500_000;
 /// Ledgers after initiation before a still-pending payment may be expired (~1 day at 5 s/ledger).
 pub const PATH_PAYMENT_TIMEOUT_LEDGERS: u32 = 17_280;
 const STATE_VERSION: u32 = 1;
+/// Ledgers a pending admin-transfer proposal is valid for (~1 day at 5 s/ledger).
+pub const ADMIN_TRANSFER_EXPIRY_LEDGERS: u32 = 17_280;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ERR_ASSET_PATH_PAYMENT_LEDGER_REPLAY_DETECTED: &str = "ERR_ASSET_PATH_PAYMENT_LEDGER_REPLAY_DETECTED: sender already initiated a payment in this ledger";
 
@@ -189,6 +220,14 @@ impl AssetPathPaymentContract {
     /// Returns the contract author / organization (SEP-0034).
     pub fn author(env: Env) -> String {
         String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
+    }
+
+    /// Returns the current admin address.
+    pub fn get_admin(env: Env) -> Result<Address, PathPaymentError> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(PathPaymentError::NotInitialized)
     }
 
     /// Initialize the contract with an admin address
@@ -230,14 +269,13 @@ impl AssetPathPaymentContract {
             .unwrap_or_else(|| Vec::new(&env))
     }
 
-    #[allow(clippy::expect_used)]
     pub fn mark_upgrade(env: Env, new_version: String) -> Result<(), PathPaymentError> {
         Self::require_admin(&env);
         let admin: Address = env
             .storage()
             .persistent()
             .get(&DataKey::Admin)
-            .expect("Admin not set; contract may not be initialized");
+            .ok_or(PathPaymentError::NotInitialized)?;
         let previous_version = Self::deployed_version(env.clone());
         if previous_version == new_version {
             return Err(PathPaymentError::UpgradeVersionUnchanged);
@@ -293,7 +331,7 @@ impl AssetPathPaymentContract {
             .storage()
             .persistent()
             .get(&DataKey::Admin)
-            .expect("Admin not set; contract may not be initialized");
+            .ok_or(PathPaymentError::NotInitialized)?;
         ContractStatusChangedEvent { paused, admin }.publish(&env);
         Ok(())
     }
@@ -304,6 +342,130 @@ impl AssetPathPaymentContract {
             .persistent()
             .get(&DataKey::Paused)
             .unwrap_or(false)
+    }
+
+    /// Proposes a new admin for two-step transfer with expiry.
+    ///
+    /// Only the current admin may call this. The proposed admin must call
+    /// `accept_admin_transfer` within `ADMIN_TRANSFER_EXPIRY_LEDGERS` ledgers.
+    /// Proposing the current admin returns `SameAdmin`. Replaces any prior
+    /// pending proposal and resets the expiry clock.
+    pub fn propose_admin_transfer(env: Env, new_admin: Address) -> Result<(), PathPaymentError> {
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(PathPaymentError::NotInitialized)?;
+        admin.require_auth();
+
+        if admin == new_admin {
+            return Err(PathPaymentError::SameAdmin);
+        }
+
+        let record = PendingAdminTransfer {
+            proposed: new_admin.clone(),
+            expires_after_ledger: env
+                .ledger()
+                .sequence()
+                .saturating_add(ADMIN_TRANSFER_EXPIRY_LEDGERS),
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::PendingAdmin, &record);
+        env.storage().persistent().extend_ttl(
+            &DataKey::PendingAdmin,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+
+        AdminTransferProposedEvent {
+            current_admin: admin,
+            proposed_admin: new_admin,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Accepts a pending admin transfer.
+    ///
+    /// Only the proposed admin may call this (no extra argument — the proposed
+    /// address is read from storage). Returns `AdminTransferExpired` if the
+    /// proposal has passed its expiry ledger.
+    pub fn accept_admin_transfer(env: Env) -> Result<(), PathPaymentError> {
+        let record: PendingAdminTransfer = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(PathPaymentError::NoPendingAdminTransfer)?;
+
+        if env.ledger().sequence() > record.expires_after_ledger {
+            return Err(PathPaymentError::AdminTransferExpired);
+        }
+
+        record.proposed.require_auth();
+
+        let old_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(PathPaymentError::NotInitialized)?;
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Admin, &record.proposed);
+        env.storage().persistent().remove(&DataKey::PendingAdmin);
+        Self::bump_core_ttl(&env);
+
+        AdminTransferAcceptedEvent {
+            old_admin,
+            new_admin: record.proposed,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Cancels a pending admin transfer.
+    ///
+    /// Only the current admin may call this. Returns `NoPendingAdminTransfer`
+    /// when there is no pending proposal to cancel.
+    pub fn cancel_admin_transfer(env: Env) -> Result<(), PathPaymentError> {
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(PathPaymentError::NotInitialized)?;
+        admin.require_auth();
+
+        let record: PendingAdminTransfer = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(PathPaymentError::NoPendingAdminTransfer)?;
+
+        env.storage().persistent().remove(&DataKey::PendingAdmin);
+
+        AdminTransferCancelledEvent {
+            admin,
+            cancelled_admin: record.proposed,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Returns the pending admin address, or `None` if no transfer is pending or
+    /// the proposal has expired.
+    pub fn get_pending_admin(env: Env) -> Option<Address> {
+        let record: PendingAdminTransfer = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PendingAdmin)?;
+        if env.ledger().sequence() > record.expires_after_ledger {
+            return None;
+        }
+        Some(record.proposed)
     }
 
     /// Initiate a path payment with slippage protection

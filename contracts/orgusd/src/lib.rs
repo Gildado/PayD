@@ -349,9 +349,22 @@ impl OrgUsdContract {
         soroban_sdk::String::from_str(&env, VERSION)
     }
 
+    /// Returns the deployed contract version (canonical getter).
+    pub fn deployed_version(env: Env) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(&env, VERSION)
+    }
+
     /// Contract author / organization (SEP-0034).
     pub fn author(env: Env) -> soroban_sdk::String {
         soroban_sdk::String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
+    }
+
+    /// Returns the current admin address.
+    pub fn get_admin(env: Env) -> Result<Address, OrgUsdError> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(OrgUsdError::NotInitialized)
     }
 
     /// Returns SEP-0001 metadata expected for the ORGUSD asset.
