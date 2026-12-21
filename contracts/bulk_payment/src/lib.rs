@@ -7,15 +7,17 @@ use soroban_sdk::{
     contracttype, symbol_short, token,
 };
 
+mod errors;
+
 // ── Errors ────────────────────────────────────────────────────────────────────
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(u32)]
 pub enum ContractError {
-    AlreadyInitialized = 1,
-    NotInitialized = 2,
-    Unauthorized = 3,
+    AlreadyInitialized = errors::ERR_ALREADY_INITIALIZED,
+    NotInitialized = errors::ERR_NOT_INITIALIZED,
+    Unauthorized = errors::ERR_UNAUTHORIZED,
     EmptyBatch = 4,
     BatchTooLarge = 5,
     InvalidAmount = 6,
@@ -629,6 +631,14 @@ impl BulkPaymentContract {
     /// Returns the contract author / organization (SEP-0034).
     pub fn author(env: Env) -> String {
         String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
+    }
+
+    /// Returns the current admin address.
+    pub fn get_admin(env: Env) -> Result<Address, ContractError> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)
     }
 
     // ── Initialization ────────────────────────────────────────────────────

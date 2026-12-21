@@ -5,15 +5,17 @@ use soroban_sdk::{
     Address, Env, String, contract, contracterror, contractevent, contractimpl, contracttype, token,
 };
 
+mod errors;
+
 // â”€â”€ Errors â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(u32)]
 pub enum ContractError {
-    AlreadyInitialized = 1,
-    NotInitialized = 2,
-    Unauthorized = 3,
+    AlreadyInitialized = errors::ERR_ALREADY_INITIALIZED,
+    NotInitialized = errors::ERR_NOT_INITIALIZED,
+    Unauthorized = errors::ERR_UNAUTHORIZED,
     /// Duration must be >= cliff duration.
     InvalidDuration = 4,
     /// Amount must be > 0.
@@ -554,6 +556,12 @@ impl VestingContract {
             .persistent()
             .get(&DataKey::Version)
             .unwrap_or(1)
+    }
+
+    /// Returns the deployed contract version as a string (canonical getter).
+    pub fn deployed_version(env: Env) -> String {
+        let version_num = Self::get_version(env.clone());
+        String::from_str(&env, &format!("{}", version_num))
     }
 
     /// Marks the contract as upgraded to a new version (admin only).
