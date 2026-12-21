@@ -263,7 +263,8 @@ export default function CrossAssetPayment() {
       setOverlayStatus('failed');
       const parsed = parseContractError(
         undefined,
-        error instanceof Error ? error.message : 'An unexpected error occurred.'
+        error instanceof Error ? error.message : 'An unexpected error occurred.',
+        'cross_asset_payment'
       );
       setContractError(parsed);
       notifyPaymentFailure(parsed.message, submissionTxHash ?? undefined);
