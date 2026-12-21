@@ -1,5 +1,6 @@
 import { pool } from '../config/database.js';
 import logger from '../utils/logger.js';
+import { BonusApprovalStatus } from '../types/bonus.js';
 
 export interface PayrollRun {
   id: number;
@@ -31,6 +32,12 @@ export interface PayrollItem {
   metadata?: string;
   tx_hash?: string;
   status: 'pending' | 'completed' | 'failed';
+  approval_status?: BonusApprovalStatus;
+  approval_requested_at?: Date | null;
+  approval_reviewed_at?: Date | null;
+  approval_reviewed_by?: string | null;
+  approval_reviewed_by_email?: string | null;
+  rejection_reason?: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -50,6 +57,8 @@ export interface CreateBonusItemInput {
   metadata?: string;
   bonus_type?: BonusType;
   performance_score?: number;
+  approval_status?: BonusApprovalStatus;
+  approval_requested_at?: Date | null;
 }
 
 export interface PayrollRunSummary {
@@ -147,8 +156,9 @@ export class PayrollBonusService {
   static async addBonusItem(input: CreateBonusItemInput): Promise<PayrollItem> {
     const result = await pool.query(
       `INSERT INTO payroll_items
-         (payroll_run_id, employee_id, item_type, amount, description, metadata, bonus_type, performance_score)
-       VALUES ($1, $2, 'bonus', $3, $4, $5, $6, $7)
+         (payroll_run_id, employee_id, item_type, amount, description, metadata, bonus_type, performance_score,
+          approval_status, approval_requested_at)
+       VALUES ($1, $2, 'bonus', $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
       [
         input.payroll_run_id,
@@ -158,6 +168,8 @@ export class PayrollBonusService {
         input.metadata || null,
         input.bonus_type || null,
         input.performance_score ?? null,
+        input.approval_status || 'not_required',
+        input.approval_requested_at || null,
       ]
     );
 
@@ -175,6 +187,8 @@ export class PayrollBonusService {
       metadata?: string;
       bonus_type?: BonusType;
       performance_score?: number;
+      approval_status?: BonusApprovalStatus;
+      approval_requested_at?: Date | null;
     }>
   ): Promise<PayrollItem[]> {
     const client = await pool.connect();
@@ -186,8 +200,9 @@ export class PayrollBonusService {
       for (const item of items) {
         const result = await client.query(
           `INSERT INTO payroll_items
-             (payroll_run_id, employee_id, item_type, amount, description, metadata, bonus_type, performance_score)
-           VALUES ($1, $2, 'bonus', $3, $4, $5, $6, $7)
+             (payroll_run_id, employee_id, item_type, amount, description, metadata, bonus_type, performance_score,
+              approval_status, approval_requested_at)
+           VALUES ($1, $2, 'bonus', $3, $4, $5, $6, $7, $8, $9)
            RETURNING *`,
           [
             payrollRunId,
@@ -197,6 +212,8 @@ export class PayrollBonusService {
             item.metadata || null,
             item.bonus_type || null,
             item.performance_score ?? null,
+            item.approval_status || 'not_required',
+            item.approval_requested_at || null,
           ]
         );
         insertedItems.push(result.rows[0]);

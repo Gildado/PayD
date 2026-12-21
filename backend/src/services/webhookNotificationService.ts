@@ -20,7 +20,8 @@ export type WebhookEventType =
   | 'payment.completed'
   | 'payment.failed'
   | 'claimable_balance.created'
-  | 'claimable_balance.claimed';
+  | 'claimable_balance.claimed'
+  | 'storage.rent.expiring';
 
 export const WEBHOOK_EVENTS = {
   PAYROLL_COMPLETED: 'payroll.completed',
@@ -40,6 +41,7 @@ export const WEBHOOK_EVENTS = {
   PAYMENT_FAILED: 'payment.failed',
   CLAIMABLE_BALANCE_CREATED: 'claimable_balance.created',
   CLAIMABLE_BALANCE_CLAIMED: 'claimable_balance.claimed',
+  STORAGE_RENT_EXPIRING: 'storage.rent.expiring',
 } as const;
 
 export interface WebhookSubscription {

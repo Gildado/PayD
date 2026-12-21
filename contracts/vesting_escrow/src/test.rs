@@ -1748,3 +1748,133 @@ fn admin_transfer_rejects_wrong_signer_and_revokes_old_admin() {
     client.mock_all_auths().propose_admin_transfer(&successor);
     assert_eq!(client.get_pending_admin(), Some(successor));
 }
+
+/// Comprehensive test: verify that EVERY mutating entrypoint is rejected while paused,
+/// and that read-only getters still work correctly during pause.
+#[test]
+fn test_all_mutating_entrypoints_rejected_while_paused() {
+    let (e, funder, beneficiary, clawback, admin, token, _, _, client) = setup();
+    init_default(&client, &e, &funder, &beneficiary, &token, &clawback, &admin);
+
+    // Pause the contract
+    client.mock_all_auths().set_paused(true);
+    assert!(client.is_paused());
+
+    // All read-only operations MUST still work while paused
+    // This ensures we correctly classify entrypoints as read-only
+    assert!(client.get_vested_amount() >= 0);
+    assert!(client.get_claimable_amount() >= 0);
+    assert!(client.get_locked_amount() >= 0);
+    assert!(client.get_vesting_progress_bps() >= 0);
+    let _ = client.get_config();
+    let _ = client.get_vesting_snapshot();
+    let _ = client.get_admin();
+    let _ = client.get_pending_admin();
+    let preview = client.preview_vested_amount(e.ledger().timestamp());
+    assert!(preview >= 0);
+
+    // The pause getter itself must work
+    assert!(client.is_paused());
+
+    // Name/version/author must work
+    let _ = client.name();
+    let _ = client.version();
+    let _ = client.author();
+    let _ = client.get_version();
+
+    // All MUTATING operations must be rejected with ContractPaused error
+    assert_eq!(
+        client.mock_all_auths().try_claim(),
+        Err(Ok(ContractError::ContractPaused)),
+        "claim() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_claim_to(&beneficiary),
+        Err(Ok(ContractError::ContractPaused)),
+        "claim_to() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_clawback(),
+        Err(Ok(ContractError::ContractPaused)),
+        "clawback() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_partial_clawback(100),
+        Err(Ok(ContractError::ContractPaused)),
+        "partial_clawback() should reject while paused"
+    );
+
+    let new_beneficiary = Address::generate(&e);
+    assert_eq!(
+        client.mock_all_auths().try_transfer_beneficiary(&new_beneficiary),
+        Err(Ok(ContractError::ContractPaused)),
+        "transfer_beneficiary() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_initiate_beneficiary_transfer(&new_beneficiary),
+        Err(Ok(ContractError::ContractPaused)),
+        "initiate_beneficiary_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_accept_beneficiary_transfer(),
+        Err(Ok(ContractError::ContractPaused)),
+        "accept_beneficiary_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_cancel_beneficiary_transfer(),
+        Err(Ok(ContractError::ContractPaused)),
+        "cancel_beneficiary_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_extend_vesting(100),
+        Err(Ok(ContractError::ContractPaused)),
+        "extend_vesting() should reject while paused"
+    );
+
+    // Admin-only mutations must be rejected due to pause, even by admin
+    let new_admin = Address::generate(&e);
+    assert_eq!(
+        client.mock_all_auths().try_set_admin(&new_admin),
+        Err(Ok(ContractError::ContractPaused)),
+        "set_admin() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_propose_admin_transfer(&new_admin),
+        Err(Ok(ContractError::ContractPaused)),
+        "propose_admin_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_accept_admin_transfer(),
+        Err(Ok(ContractError::ContractPaused)),
+        "accept_admin_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_cancel_admin_transfer(),
+        Err(Ok(ContractError::ContractPaused)),
+        "cancel_admin_transfer() should reject while paused"
+    );
+
+    // mark_upgrade must also be rejected while paused
+    assert_eq!(
+        client.mock_all_auths().try_mark_upgrade(2),
+        Err(Ok(ContractError::ContractPaused)),
+        "mark_upgrade() should reject while paused"
+    );
+
+    // Unpause and verify operations resume
+    client.mock_all_auths().set_paused(false);
+    assert!(!client.is_paused());
+
+    // Should now be able to claim (even though amount might be 0)
+    assert!(client.mock_all_auths().try_claim().is_ok());
+}

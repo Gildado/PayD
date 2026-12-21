@@ -17,7 +17,8 @@
     "check:contract-errors": "bash scripts/gen_contract_errors.sh /tmp/CONTRACT_ERRORS.md && diff -u docs/CONTRACT_ERRORS.md /tmp/CONTRACT_ERRORS.md",
     "lint": "eslint .",
     "format": "prettier . --write",
-    "prepare": "husky"
+    "prepare": "husky",
+    "check:case-collisions": "node scripts/check-case-collisions.mjs"
   },
   "workspaces": [
     "packages/*"

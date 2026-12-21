@@ -5,15 +5,17 @@ use soroban_sdk::{
     Address, Env, String, contract, contracterror, contractevent, contractimpl, contracttype, token,
 };
 
+mod errors;
+
 // â”€â”€ Errors â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(u32)]
 pub enum ContractError {
-    AlreadyInitialized = 1,
-    NotInitialized = 2,
-    Unauthorized = 3,
+    AlreadyInitialized = errors::ERR_ALREADY_INITIALIZED,
+    NotInitialized = errors::ERR_NOT_INITIALIZED,
+    Unauthorized = errors::ERR_UNAUTHORIZED,
     /// Duration must be >= cliff duration.
     InvalidDuration = 4,
     /// Amount must be > 0.
@@ -361,6 +363,8 @@ impl VestingContract {
     /// Only the current admin may call this function. If `new_admin` equals
     /// the current admin the call returns `SameAdmin` without side effects.
     pub fn set_admin(env: Env, new_admin: Address) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()
@@ -398,6 +402,8 @@ impl VestingContract {
     /// Proposing the current admin returns `SameAdmin`. Replaces any prior
     /// pending proposal and resets the expiry clock.
     pub fn propose_admin_transfer(env: Env, new_admin: Address) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()
@@ -440,6 +446,8 @@ impl VestingContract {
     /// address is read from storage). Returns `AdminTransferExpired` if the
     /// proposal has passed its expiry ledger.
     pub fn accept_admin_transfer(env: Env) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let record: PendingAdminTransfer = env
             .storage()
             .persistent()
@@ -478,6 +486,8 @@ impl VestingContract {
     /// Only the current admin may call this. Returns `NoPendingAdminTransfer`
     /// when there is no pending proposal to cancel.
     pub fn cancel_admin_transfer(env: Env) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()
@@ -556,9 +566,17 @@ impl VestingContract {
             .unwrap_or(1)
     }
 
+    /// Returns the deployed contract version as a string (canonical getter).
+    pub fn deployed_version(env: Env) -> String {
+        let version_num = Self::get_version(env.clone());
+        String::from_str(&env, &format!("{}", version_num))
+    }
+
     /// Marks the contract as upgraded to a new version (admin only).
     /// Used for tracking contract state evolution and enabling state migrations.
     pub fn mark_upgrade(env: Env, new_version: u32) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()
@@ -770,6 +788,8 @@ impl VestingContract {
     /// changing the cliff. Only callable while the grant is active. The
     /// additional seconds must be positive.
     pub fn extend_vesting(env: Env, additional_seconds: u64) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let mut config: VestingConfig = env
             .storage()
             .persistent()
@@ -913,6 +933,8 @@ impl VestingContract {
     /// `clawback_admin` may call this (e.g. to handle account migration).
     /// The new beneficiary inherits all unclaimed vested and future tokens.
     pub fn transfer_beneficiary(e: Env, new_beneficiary: Address) -> Result<(), ContractError> {
+        Self::require_not_paused(&e)?;
+
         let mut config: VestingConfig = e
             .storage()
             .persistent()
@@ -956,6 +978,8 @@ impl VestingContract {
         caller: Address,
         new_beneficiary: Address,
     ) -> Result<(), ContractError> {
+        Self::require_not_paused(&e)?;
+
         caller.require_auth();
 
         let config: VestingConfig = e
@@ -1006,6 +1030,8 @@ impl VestingContract {
     /// authorize this call.  After acceptance the vesting grant is fully
     /// transferred and the pending state is cleared.
     pub fn accept_beneficiary_transfer(e: Env) -> Result<(), ContractError> {
+        Self::require_not_paused(&e)?;
+
         let pending: Address = e
             .storage()
             .persistent()
@@ -1044,6 +1070,8 @@ impl VestingContract {
     /// may call this.  The pending state is cleared and the grant remains
     /// with the current beneficiary.
     pub fn cancel_beneficiary_transfer(e: Env) -> Result<(), ContractError> {
+        Self::require_not_paused(&e)?;
+
         let pending: Address = e
             .storage()
             .persistent()

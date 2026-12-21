@@ -173,6 +173,8 @@ const PERSISTENT_TTL_EXTEND_TO: u32 = 120_000;
 const PAYMENT_TTL_THRESHOLD: u32 = 100_000;
 const PAYMENT_TTL_EXTEND_TO: u32 = 1_500_000;
 const PAYMENT_TIMEOUT_LEDGERS: u32 = 17_280;
+/// Storage layout version written by `init` and advanced by `migrate`.
+const STATE_VERSION: u32 = 1;
 pub const ADMIN_TRANSFER_EXPIRY_LEDGERS: u32 = 17_280;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ERR_CROSS_ASSET_PAYMENT_LEDGER_REPLAY_DETECTED: &str = "ERR_CROSS_ASSET_PAYMENT_LEDGER_REPLAY_DETECTED: sender already initiated a payment in this ledger";
@@ -197,6 +199,14 @@ impl CrossAssetPaymentContract {
     /// Returns the contract author / organization (SEP-0034).
     pub fn author(env: Env) -> String {
         String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
+    }
+
+    /// Returns the current admin address.
+    pub fn get_admin(env: Env) -> Result<Address, CrossAssetPaymentError> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(CrossAssetPaymentError::NotInitialized)
     }
 
     /// Initializes the contract with an admin and resets the payment counter.
@@ -240,6 +250,8 @@ impl CrossAssetPaymentContract {
     }
 
     pub fn mark_upgrade(env: Env, new_version: String) -> Result<(), CrossAssetPaymentError> {
+        Self::require_not_paused(&env)?;
+
         Self::require_admin(&env);
         let admin: Address = env
             .storage()
@@ -276,9 +288,11 @@ impl CrossAssetPaymentContract {
     }
 
     /// Extends TTL for critical config and counter keys.
-    pub fn bump_ttl(env: Env) {
+    pub fn bump_ttl(env: Env) -> Result<(), CrossAssetPaymentError> {
+        Self::require_not_paused(&env)?;
         Self::require_admin(&env);
         Self::bump_core_ttl(&env);
+        Ok(())
     }
 
     // ── Two-step admin transfer (Issue #192 / Part 47) ────────────────────
@@ -293,6 +307,8 @@ impl CrossAssetPaymentContract {
         env: Env,
         new_admin: Address,
     ) -> Result<(), CrossAssetPaymentError> {
+        Self::require_not_paused(&env)?;
+
         let current_admin: Address = env
             .storage()
             .persistent()
@@ -335,6 +351,8 @@ impl CrossAssetPaymentContract {
     /// On success the caller becomes the new admin and the pending proposal is
     /// cleared, completing the two-step handoff.
     pub fn accept_admin_transfer(env: Env) -> Result<(), CrossAssetPaymentError> {
+        Self::require_not_paused(&env)?;
+
         let pending: PendingAdminTransfer = env
             .storage()
             .persistent()
@@ -373,6 +391,8 @@ impl CrossAssetPaymentContract {
     /// off-chain monitors can see which proposal was withdrawn (#877).
     #[allow(clippy::expect_used)]
     pub fn cancel_admin_transfer(env: Env) -> Result<(), CrossAssetPaymentError> {
+        Self::require_not_paused(&env)?;
+
         let current_admin: Address = env
             .storage()
             .persistent()
@@ -954,3 +974,6 @@ mod test_escrow;
 
 #[cfg(test)]
 mod test_upgrade;
+
+#[cfg(test)]
+mod test_invariants;

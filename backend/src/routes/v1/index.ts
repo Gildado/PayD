@@ -41,10 +41,13 @@ import migrationStatusRoutes from '../migrationStatusRoutes.js';
 import adminAuditRoutes from '../adminAuditRoutes.js';
 import reportAgentRoutes from '../reportAgentRoutes.js';
 import workflowRoutes from '../workflowRoutes.js';
+import contractEventRoutes from '../contractEventRoutes.js';
+import storageRentRoutes from '../storageRentRoutes.js';
 
 const router = Router();
 
 router.use('/workflows', apiRateLimit(), workflowRoutes);
+router.use('/events', dataRateLimit(), contractEventRoutes);
 
 router.use('/auth', authRateLimit(), authRoutes);
 
@@ -65,6 +68,7 @@ router.use('/multisig', apiRateLimit(), multiSigRoutes);
 router.use('/rate-limit', apiRateLimit(), rateLimitRoutes);
 router.use('/freeze', apiRateLimit(), freezeRoutes);
 router.use('/contracts', apiRateLimit(), contractUpgradeRoutes);
+router.use('/storage-rent', apiRateLimit(), storageRentRoutes);
 router.use('/claims', dataRateLimit(), claimRoutes);
 router.use('/fees', dataRateLimit(), feeRoutes);
 router.use('/path-payments', apiRateLimit(), assetPathPaymentRoutes);

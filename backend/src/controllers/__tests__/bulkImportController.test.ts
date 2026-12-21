@@ -35,7 +35,10 @@ jest.mock('../../middlewares/rbac.js', () => ({
 
 import employeeRoutes from '../../routes/employeeRoutes.js';
 import { csvPayrollImportService } from '../../services/csvPayrollImportService.js';
-import { MAX_BULK_IMPORT_CSV_BYTES, MAX_BULK_IMPORT_REQUEST_BYTES } from '../../schemas/bulkImportSchema.js';
+import {
+  MAX_BULK_IMPORT_CSV_BYTES,
+  MAX_BULK_IMPORT_REQUEST_BYTES,
+} from '../../schemas/bulkImportSchema.js';
 
 jest.mock('../../services/csvPayrollImportService.js', () => ({
   csvPayrollImportService: {
@@ -65,7 +68,7 @@ describe('BulkImportController', () => {
       // Build a JSON body whose serialised length exceeds the middleware cap.
       // The entire JSON envelope ("{"csv":"<data>"}) must exceed the limit, so
       // we account for the envelope overhead in the repeated content.
-      const envelopeOverhead = '{"csv":""}' .length;
+      const envelopeOverhead = '{"csv":""}'.length;
       const csvData = 'a'.repeat(MAX_BULK_IMPORT_REQUEST_BYTES - envelopeOverhead + 1);
       const rawBody = JSON.stringify({ csv: csvData });
 
@@ -105,8 +108,7 @@ describe('BulkImportController', () => {
   });
 
   it('accepts CSV within the size limit', async () => {
-    const csvContent =
-      'first_name,last_name,email\nJohn,Doe,john@example.com';
+    const csvContent = 'first_name,last_name,email\nJohn,Doe,john@example.com';
     (csvPayrollImportService.processCsv as jest.Mock).mockResolvedValue({
       totalRows: 1,
       successCount: 1,
@@ -114,11 +116,31 @@ describe('BulkImportController', () => {
       errors: [],
     });
 
-    await request(app)
-      .post('/api/employees/bulk-import')
-      .send({ csv: csvContent })
-      .expect(201);
+    await request(app).post('/api/employees/bulk-import').send({ csv: csvContent }).expect(201);
 
-    expect(csvPayrollImportService.processCsv).toHaveBeenCalledWith(1, csvContent);
+    expect(csvPayrollImportService.processCsv).toHaveBeenCalledWith(1, csvContent, false);
+  });
+
+  it('returns row-level validation results for a dry run', async () => {
+    const csvContent = 'first_name,last_name,email\nJohn,Doe,john@example.com';
+    (csvPayrollImportService.processCsv as jest.Mock).mockResolvedValue({
+      totalRows: 1,
+      successCount: 1,
+      errorCount: 0,
+      errors: [],
+      rows: [{ row: 2, email: 'john@example.com', status: 'valid', errors: [] }],
+    });
+
+    const response = await request(app)
+      .post('/api/employees/bulk-import?dryRun=true')
+      .send({ csv: csvContent })
+      .expect(200);
+
+    expect(csvPayrollImportService.processCsv).toHaveBeenCalledWith(1, csvContent, true);
+    expect(response.body).toMatchObject({
+      dryRun: true,
+      summary: { totalRows: 1, successCount: 1, errorCount: 0 },
+      rows: [{ row: 2, email: 'john@example.com', status: 'valid', errors: [] }],
+    });
   });
 });

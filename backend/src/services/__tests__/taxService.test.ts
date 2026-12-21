@@ -1,5 +1,9 @@
 import { jest } from '@jest/globals';
-import { TaxService } from '../taxService.js';
+import {
+  TaxService,
+  TaxRuleOverlapError,
+  TaxRuleValidationError,
+} from '../taxService.js';
 import { Pool } from 'pg';
 
 describe('TaxService', () => {
@@ -263,6 +267,220 @@ describe('TaxService', () => {
 
       expect(result.total_tax).toBe(0);
       expect(result.net_amount).toBe(0);
+    });
+  });
+
+  describe('effective-dated tax rules', () => {
+    it('creates a rule with effective_from and effective_to', async () => {
+      const mockRule = {
+        id: 5,
+        organization_id: 1,
+        name: 'Income Tax',
+        type: 'percentage',
+        value: 20,
+        description: null,
+        is_active: true,
+        priority: 0,
+        effective_from: '2025-01-01',
+        effective_to: '2025-06-30',
+        created_at: new Date(),
+        updated_at: new Date(),
+      };
+      mockPool.query.mockResolvedValue({ rows: [mockRule] });
+
+      const result = await taxService.createRule({
+        organization_id: 1,
+        name: 'Income Tax',
+        type: 'percentage',
+        value: 20,
+        effective_from: '2025-01-01',
+        effective_to: '2025-06-30',
+      });
+
+      expect(result).toEqual(mockRule);
+      expect(mockPool.query.mock.calls[0][0]).toContain('NOT EXISTS');
+      expect(mockPool.query.mock.calls[0][1]).toEqual([
+        1,
+        'Income Tax',
+        'percentage',
+        20,
+        null,
+        0,
+        '2025-01-01',
+        '2025-06-30',
+      ]);
+    });
+
+    it('rejects effective_to before effective_from without hitting the database', async () => {
+      await expect(
+        taxService.createRule({
+          organization_id: 1,
+          name: 'Income Tax',
+          type: 'percentage',
+          value: 20,
+          effective_from: '2025-07-01',
+          effective_to: '2025-06-30',
+        })
+      ).rejects.toBeInstanceOf(TaxRuleValidationError);
+
+      expect(mockPool.query).not.toHaveBeenCalled();
+    });
+
+    it('rejects overlapping ranges reported by the insert check', async () => {
+      mockPool.query.mockResolvedValue({ rows: [] });
+
+      await expect(
+        taxService.createRule({
+          organization_id: 1,
+          name: 'Income Tax',
+          type: 'percentage',
+          value: 20,
+          effective_from: '2025-01-01',
+          effective_to: '2025-12-31',
+        })
+      ).rejects.toBeInstanceOf(TaxRuleOverlapError);
+    });
+
+    it('maps database exclusion violations (23P01) to TaxRuleOverlapError', async () => {
+      mockPool.query.mockRejectedValue({ code: '23P01', message: 'exclusion violation' });
+
+      await expect(
+        taxService.createRule({
+          organization_id: 1,
+          name: 'Income Tax',
+          type: 'percentage',
+          value: 20,
+        })
+      ).rejects.toBeInstanceOf(TaxRuleOverlapError);
+    });
+
+    it('rejects update ranges that overlap another rule', async () => {
+      mockPool.query
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 1, organization_id: 1, name: 'Income Tax' }] });
+
+      await expect(
+        taxService.updateRule(1, {
+          effective_from: '2025-01-01',
+          effective_to: '2025-12-31',
+        })
+      ).rejects.toBeInstanceOf(TaxRuleOverlapError);
+    });
+
+    it('selects rules effective on a pay date', async () => {
+      const rows = [
+        {
+          id: 1,
+          name: 'Income Tax',
+          type: 'percentage',
+          value: 10,
+          is_active: true,
+          priority: 0,
+          effective_from: '2025-01-01',
+          effective_to: '2025-06-30',
+        },
+      ];
+      mockPool.query.mockResolvedValue({ rows });
+
+      const result = await taxService.getRulesForPayDate(1, '2025-03-15');
+
+      expect(result).toEqual(rows);
+      expect(mockPool.query.mock.calls[0][0]).toContain('effective_from <= $2::date');
+      expect(mockPool.query.mock.calls[0][0]).toContain('effective_to IS NULL OR effective_to >= $2::date');
+      expect(mockPool.query.mock.calls[0][1]).toEqual([1, '2025-03-15']);
+    });
+
+    it('reproduces historical deductions across a tax rule change', async () => {
+      const oldRule = {
+        id: 1,
+        name: 'Income Tax',
+        type: 'percentage',
+        value: 10,
+        is_active: true,
+        priority: 0,
+        effective_from: '2025-01-01',
+        effective_to: '2025-06-30',
+      };
+      const newRule = {
+        id: 2,
+        name: 'Income Tax',
+        type: 'percentage',
+        value: 20,
+        is_active: true,
+        priority: 0,
+        effective_from: '2025-07-01',
+        effective_to: null,
+      };
+
+      mockPool.query.mockImplementation(async (_sql: string, params: any[]) => {
+        const payDate = params[1];
+        if (payDate >= oldRule.effective_from && payDate <= oldRule.effective_to) {
+          return { rows: [oldRule] };
+        }
+        if (payDate >= newRule.effective_from) {
+          return { rows: [newRule] };
+        }
+        return { rows: [] };
+      });
+
+      const beforeChange = await taxService.calculateDeductions(1, 1000, '2025-03-15');
+      const afterChange = await taxService.calculateDeductions(1, 1000, '2025-08-15');
+      const recomputedHistorical = await taxService.calculateDeductions(1, 1000, '2025-03-15');
+
+      expect(beforeChange.total_tax).toBe(100);
+      expect(beforeChange.deductions[0].rule_id).toBe(1);
+      expect(afterChange.total_tax).toBe(200);
+      expect(afterChange.deductions[0].rule_id).toBe(2);
+      expect(recomputedHistorical).toEqual(beforeChange);
+      expect(beforeChange.pay_date).toBe('2025-03-15');
+    });
+
+    it('treats effective_from and effective_to as inclusive boundaries', async () => {
+      mockPool.query.mockResolvedValue({ rows: [] });
+
+      const onStart = await taxService.calculateDeductions(1, 1000, '2025-01-01');
+      const onEnd = await taxService.calculateDeductions(1, 1000, '2025-06-30');
+
+      expect(onStart.pay_date).toBe('2025-01-01');
+      expect(onEnd.pay_date).toBe('2025-06-30');
+      expect(mockPool.query.mock.calls[0][0]).toContain('effective_from <= $2::date');
+      expect(mockPool.query.mock.calls[0][0]).toContain('effective_to IS NULL OR effective_to >= $2::date');
+    });
+
+    it('defaults calculation pay date to today when omitted', async () => {
+      mockPool.query.mockResolvedValue({ rows: [] });
+
+      const result = await taxService.calculateDeductions(1, 1000);
+
+      expect(result.pay_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(mockPool.query.mock.calls[0][0]).toContain('effective_from <= $2::date');
+    });
+
+    it('rejects malformed pay dates', async () => {
+      await expect(
+        taxService.calculateDeductions(1, 1000, '2025-02-30')
+      ).rejects.toBeInstanceOf(TaxRuleValidationError);
+      expect(mockPool.query).not.toHaveBeenCalled();
+    });
+
+    it('records the pay date with each tax deduction', async () => {
+      mockPool.query.mockResolvedValue({ rowCount: 1 });
+
+      await taxService.recordDeduction(
+        1,
+        2,
+        3,
+        4,
+        1000,
+        100,
+        900,
+        '2025-03-01',
+        '2025-03-31',
+        '2025-03-31'
+      );
+
+      expect(mockPool.query.mock.calls[0][0]).toContain('pay_date');
+      expect(mockPool.query.mock.calls[0][1][9]).toBe('2025-03-31');
     });
   });
 

@@ -17,6 +17,8 @@ const simulateBodySchema = z.object({
   newWasmHash: wasmHashSchema,
   initiatedBy: z.string().min(56).max(64, 'initiatedBy must be a Stellar public key (G...)'),
   notes: z.string().max(1000).optional(),
+  targetVersion: z.string().optional(),
+  migrationEntrypoints: z.array(z.string().min(1)).min(1).optional(),
 });
 
 const executeBodySchema = z.object({
@@ -123,7 +125,7 @@ export class ContractUpgradeController {
    * Simulate the upgrade transaction via Soroban RPC.
    * Creates an upgrade log row and returns simulation cost/result.
    *
-   * Body: { newWasmHash, initiatedBy, notes? }
+   * Body: { newWasmHash, initiatedBy, notes?, targetVersion?, migrationEntrypoints? }
    */
   static async simulateUpgrade(req: Request, res: Response): Promise<void> {
     try {
@@ -134,7 +136,11 @@ export class ContractUpgradeController {
         registryId,
         body.newWasmHash,
         body.initiatedBy,
-        body.notes
+        body.notes,
+        {
+          targetVersion: body.targetVersion,
+          migrationEntrypoints: body.migrationEntrypoints,
+        }
       );
 
       res.status(200).json({

@@ -34,6 +34,24 @@ const NETWORK_DEFAULTS: Record<StellarNetwork, Omit<NetworkConfig, 'network'>> =
   },
 };
 
+function normalizeUrl(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/\/+$/, '');
+}
+
+function dedupeEndpoints(endpoints: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const ep of endpoints) {
+    const normalized = normalizeUrl(ep);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
 /**
  * Resolves the active Stellar network configuration from environment
  * variables with sensible defaults for testnet development.
@@ -46,26 +64,33 @@ const NETWORK_DEFAULTS: Record<StellarNetwork, Omit<NetworkConfig, 'network'>> =
  *   STELLAR_SOROBAN_RPC_ENDPOINTS  - Comma-separated list of endpoints for failover
  */
 export function getNetworkConfig(): NetworkConfig {
-  const env = (process.env.STELLAR_NETWORK || 'testnet').toLowerCase();
+  const env = (process.env.STELLAR_NETWORK || 'testnet').trim().toLowerCase();
   const network =
     env === 'mainnet' || env === 'public' ? StellarNetwork.MAINNET : StellarNetwork.TESTNET;
 
   const defaults = NETWORK_DEFAULTS[network];
-  const sorobanRpcUrl = process.env.STELLAR_SOROBAN_RPC_URL || defaults.sorobanRpcUrl;
+  const envSorobanUrl = normalizeUrl(process.env.STELLAR_SOROBAN_RPC_URL);
+  const sorobanRpcUrl = envSorobanUrl || normalizeUrl(defaults.sorobanRpcUrl);
 
-  let sorobanRpcEndpoints = defaults.sorobanRpcEndpoints;
+  let sorobanRpcEndpoints: string[];
   if (process.env.STELLAR_SOROBAN_RPC_ENDPOINTS) {
-    sorobanRpcEndpoints = process.env.STELLAR_SOROBAN_RPC_ENDPOINTS.split(',')
-      .map((url) => url.trim())
-      .filter((url) => url.length > 0);
+    const parsed = dedupeEndpoints(process.env.STELLAR_SOROBAN_RPC_ENDPOINTS.split(','));
+    sorobanRpcEndpoints =
+      envSorobanUrl && !parsed.includes(envSorobanUrl) ? [envSorobanUrl, ...parsed] : parsed;
   } else if (sorobanRpcUrl) {
     sorobanRpcEndpoints = [sorobanRpcUrl];
+  } else {
+    sorobanRpcEndpoints = [...defaults.sorobanRpcEndpoints];
   }
+
+  const networkPassphrase =
+    process.env.STELLAR_NETWORK_PASSPHRASE?.trim() || defaults.networkPassphrase;
+  const horizonUrl = normalizeUrl(process.env.STELLAR_HORIZON_URL) || defaults.horizonUrl;
 
   return {
     network,
-    networkPassphrase: process.env.STELLAR_NETWORK_PASSPHRASE || defaults.networkPassphrase,
-    horizonUrl: process.env.STELLAR_HORIZON_URL || defaults.horizonUrl,
+    networkPassphrase,
+    horizonUrl,
     sorobanRpcUrl,
     sorobanRpcEndpoints,
   };

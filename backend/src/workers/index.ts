@@ -2,6 +2,11 @@ import { payrollWorker } from './payrollWorker.js';
 import { notificationWorker } from './notificationWorker.js';
 import { schedulerWorker } from './schedulerWorker.js';
 import { transactionVerificationWorker } from './transactionVerificationWorker.js';
+import { personalDataExportWorker } from './personalDataExportWorker.js';
+import {
+  closePersonalDataExportQueue,
+  schedulePersonalDataExportCleanup,
+} from '../services/personalDataExportService.js';
 import { webhookNotificationService } from '../services/webhookNotificationService.js';
 import { vestingReleaseNotificationScheduler } from './vestingReleaseNotificationScheduler.js';
 import logger from '../utils/logger.js';
@@ -17,6 +22,9 @@ export const startWorkers = () => {
 
   logger.info('Notification worker initialized');
   logger.info('Transaction verification worker initialized');
+  void schedulePersonalDataExportCleanup().catch((error) => {
+    logger.error('Failed to schedule personal data export cleanup', { error });
+  });
   vestingReleaseNotificationScheduler.start();
 
   webhookRetryInterval = setInterval(async () => {
@@ -42,6 +50,8 @@ export const stopWorkers = async () => {
     notificationWorker.close(),
     schedulerWorker.close(),
     transactionVerificationWorker.close(),
+    personalDataExportWorker.close(),
+    closePersonalDataExportQueue(),
   ]);
 
   for (const result of closeResults) {

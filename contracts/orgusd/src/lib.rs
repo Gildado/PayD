@@ -349,9 +349,22 @@ impl OrgUsdContract {
         soroban_sdk::String::from_str(&env, VERSION)
     }
 
+    /// Returns the deployed contract version (canonical getter).
+    pub fn deployed_version(env: Env) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(&env, VERSION)
+    }
+
     /// Contract author / organization (SEP-0034).
     pub fn author(env: Env) -> soroban_sdk::String {
         soroban_sdk::String::from_str(&env, env!("CARGO_PKG_AUTHORS"))
+    }
+
+    /// Returns the current admin address.
+    pub fn get_admin(env: Env) -> Result<Address, OrgUsdError> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(OrgUsdError::NotInitialized)
     }
 
     /// Returns SEP-0001 metadata expected for the ORGUSD asset.
@@ -1306,7 +1319,7 @@ impl OrgUsdContract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::{Env, testutils::Address as _};
+    use soroban_sdk::{Env, testutils::{Address as _, Ledger as _}};
 
     fn setup() -> (Env, Address, OrgUsdContractClient<'static>) {
         let env = Env::default();
@@ -2178,4 +2191,158 @@ mod external_tests;
 mod test_upgrade;
 
 #[cfg(test)]
+#[path = "test_invariants.rs"]
+mod test_invariants;
 mod test_admin_edges;
+
+use soroban_sdk::{contracttype, Address, Env, String as SorobanString};
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OrgUsdDataKey {
+    Allowance(Address, Address), // (from, spender)
+    Symbol,
+    Decimals,
+    // Keep existing keys: Admin, PendingAdmin, Balance, Frozen, Authorized, etc.
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AllowanceValue {
+    pub amount: i128,
+    pub expiration_ledger: u32,
+}
+
+fn read_allowance_record(env: &Env, from: &Address, spender: &Address) -> AllowanceValue {
+    let key = OrgUsdDataKey::Allowance(from.clone(), spender.clone());
+    let record = env
+        .storage()
+        .persistent()
+        .get::<_, AllowanceValue>(&key)
+        .unwrap_or(AllowanceValue {
+            amount: 0,
+            expiration_ledger: 0,
+        });
+
+    if record.amount > 0 && record.expiration_ledger < env.ledger().sequence() {
+        AllowanceValue {
+            amount: 0,
+            expiration_ledger: 0,
+        }
+    } else {
+        record
+    }
+}
+
+fn spend_allowance(env: &Env, from: &Address, spender: &Address, amount: i128) {
+    assert!(amount >= 0, "amount must be non-negative");
+    if amount == 0 {
+        return;
+    }
+
+    let key = OrgUsdDataKey::Allowance(from.clone(), spender.clone());
+    let current = read_allowance_record(env, from, spender);
+    assert!(current.amount >= amount, "insufficient allowance");
+
+    let next_amount = current.amount - amount;
+    if next_amount == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        let next = AllowanceValue {
+            amount: next_amount,
+            expiration_ledger: current.expiration_ledger,
+        };
+        env.storage().persistent().set(&key, &next);
+        let ttl = current
+            .expiration_ledger
+            .saturating_sub(env.ledger().sequence());
+        if ttl > 0 {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, ttl, ttl);
+        }
+    }
+}
+
+// Inside #[contractimpl] impl OrgUsdContract:
+pub fn allowance(env: Env, from: Address, spender: Address) -> i128 {
+    read_allowance_record(&env, &from, &spender).amount
+}
+
+pub fn approve(
+    env: Env,
+    from: Address,
+    spender: Address,
+    amount: i128,
+    expiration_ledger: u32,
+) {
+    from.require_auth();
+    assert!(amount >= 0, "amount must be non-negative");
+
+    let key = OrgUsdDataKey::Allowance(from.clone(), spender.clone());
+    let current_ledger = env.ledger().sequence();
+
+    if amount == 0 {
+        env.storage().persistent().remove(&key);
+        env.events()
+            .publish((soroban_sdk::symbol_short!("approve"), from, spender), 0_i128);
+        return;
+    }
+
+    assert!(
+        expiration_ledger >= current_ledger,
+        "expiration_ledger must be in the present or future"
+    );
+
+    let record = AllowanceValue {
+        amount,
+        expiration_ledger,
+    };
+    env.storage().persistent().set(&key, &record);
+    let live_for = expiration_ledger - current_ledger;
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, live_for, live_for);
+
+    env.events()
+        .publish((soroban_sdk::symbol_short!("approve"), from, spender), amount);
+}
+
+pub fn transfer_from(
+    env: Env,
+    spender: Address,
+    from: Address,
+    to: Address,
+    amount: i128,
+) {
+    spender.require_auth();
+    assert!(amount >= 0, "amount must be non-negative");
+
+    // Reuse existing OrgUSD compliance hooks:
+    // ensure_not_frozen(&env, &from); ensure_not_frozen(&env, &to); ensure_authorized(&env, &from);
+    spend_allowance(&env, &from, &spender, amount);
+    Self::transfer(env, from, to, amount);
+}
+
+pub fn burn_from(env: Env, spender: Address, from: Address, amount: i128) {
+    spender.require_auth();
+    assert!(amount >= 0, "amount must be non-negative");
+
+    // Reuse existing OrgUSD compliance hooks before burning:
+    spend_allowance(&env, &from, &spender, amount);
+    Self::burn(env, from, amount);
+}
+
+pub fn decimals(env: Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&OrgUsdDataKey::Decimals)
+        .unwrap_or(7)
+}
+
+pub fn symbol(env: Env) -> SorobanString {
+    env.storage()
+        .instance()
+        .get(&OrgUsdDataKey::Symbol)
+        .unwrap_or_else(|| SorobanString::from_str(&env, "ORGUSD"))
+}

@@ -1,4 +1,4 @@
--- Migration 062: Extend durable orchestration record kinds for contract, revenue split, and vesting workflows.
+-- Migration 063: Extend durable orchestration record kinds for contract, revenue split, and vesting workflows.
 ALTER TABLE orchestration_records
   DROP CONSTRAINT IF EXISTS orchestration_records_kind_check;
 

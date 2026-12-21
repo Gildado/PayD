@@ -1,19 +1,6 @@
 import { pool } from '../config/database.js';
 import logger from '../utils/logger.js';
-import {
-  buildCursorPage,
-  buildKeysetClause,
-  buildOrderBy,
-  CursorOrdering,
-  CursorPage,
-  CursorPosition,
-} from '../utils/cursorPagination.js';
-
-const PAYROLL_AUDIT_ORDERING: CursorOrdering = {
-  sortColumn: 'created_at',
-  idColumn: 'id',
-  order: 'DESC',
-};
+import { BonusApprovalStatus } from '../types/bonus.js';
 
 export type PayrollAuditAction =
   | 'run_created'
@@ -23,7 +10,9 @@ export type PayrollAuditAction =
   | 'item_status_changed'
   | 'transaction_submitted'
   | 'transaction_succeeded'
-  | 'transaction_failed';
+  | 'transaction_failed'
+  | 'bonus_approved'
+  | 'bonus_rejected';
 
 export type ActorType = 'system' | 'user' | 'api';
 
@@ -188,6 +177,8 @@ export class PayrollAuditService {
       itemType?: 'base' | 'bonus';
       description?: string;
       payoutMetadata?: string;
+      approvalStatus?: BonusApprovalStatus;
+      approvalThreshold?: number | string | null;
     }
   ): Promise<PayrollAuditLog> {
     return this.log({
@@ -205,6 +196,86 @@ export class PayrollAuditService {
         item_type: context?.itemType || 'base',
         description: context?.description,
         payout_metadata: context?.payoutMetadata,
+        approval_status: context?.approvalStatus,
+        approval_threshold: context?.approvalThreshold ?? undefined,
+      },
+      ipAddress: context?.ipAddress,
+      userAgent: context?.userAgent,
+    });
+  }
+
+  static async logBonusApproved(
+    organizationId: number,
+    payrollRunId: number,
+    payrollItemId: number,
+    employeeId: number,
+    amount: string,
+    assetCode: string,
+    actor: { type: ActorType; id?: string; email?: string },
+    context?: {
+      ipAddress?: string;
+      userAgent?: string;
+      threshold?: number | string | null;
+      metadata?: Record<string, any>;
+    }
+  ): Promise<PayrollAuditLog> {
+    return this.log({
+      organizationId,
+      payrollRunId,
+      payrollItemId,
+      employeeId,
+      action: 'bonus_approved',
+      actorType: actor.type,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      amount,
+      assetCode,
+      oldStatus: 'pending_approval',
+      newStatus: 'approved',
+      metadata: {
+        approval_status: 'approved',
+        approval_threshold: context?.threshold ?? null,
+        ...(context?.metadata || {}),
+      },
+      ipAddress: context?.ipAddress,
+      userAgent: context?.userAgent,
+    });
+  }
+
+  static async logBonusRejected(
+    organizationId: number,
+    payrollRunId: number,
+    payrollItemId: number,
+    employeeId: number,
+    amount: string,
+    assetCode: string,
+    reason: string,
+    actor: { type: ActorType; id?: string; email?: string },
+    context?: {
+      ipAddress?: string;
+      userAgent?: string;
+      threshold?: number | string | null;
+      metadata?: Record<string, any>;
+    }
+  ): Promise<PayrollAuditLog> {
+    return this.log({
+      organizationId,
+      payrollRunId,
+      payrollItemId,
+      employeeId,
+      action: 'bonus_rejected',
+      actorType: actor.type,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      amount,
+      assetCode,
+      oldStatus: 'pending_approval',
+      newStatus: 'rejected',
+      metadata: {
+        approval_status: 'rejected',
+        rejection_reason: reason,
+        approval_threshold: context?.threshold ?? null,
+        ...(context?.metadata || {}),
       },
       ipAddress: context?.ipAddress,
       userAgent: context?.userAgent,

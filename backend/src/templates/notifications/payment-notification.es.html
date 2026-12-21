@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pago recibido</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      line-height: 1.6;
+      color: #333;
+      max-width: 600px;
+      margin: 0 auto;
+      padding: 20px;
+      background-color: #f5f5f5;
+    }
+    .container {
+      background-color: #ffffff;
+      border-radius: 8px;
+      padding: 30px;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    }
+    .header {
+      text-align: center;
+      padding-bottom: 20px;
+      border-bottom: 2px solid #4CAF50;
+      margin-bottom: 30px;
+    }
+    .header h1 {
+      color: #4CAF50;
+      margin: 0;
+      font-size: 28px;
+    }
+    .amount {
+      font-size: 32px;
+      font-weight: bold;
+      color: #4CAF50;
+      text-align: center;
+      margin: 20px 0;
+    }
+    .details {
+      background-color: #f9f9f9;
+      border-left: 4px solid #4CAF50;
+      padding: 15px;
+      margin: 20px 0;
+    }
+    .details h3 {
+      margin-top: 0;
+      color: #333;
+    }
+    .details p {
+      margin: 8px 0;
+    }
+    .transaction-link {
+      display: inline-block;
+      background-color: #4CAF50;
+      color: white;
+      padding: 12px 24px;
+      text-decoration: none;
+      border-radius: 4px;
+      margin: 20px 0;
+    }
+    .footer {
+      margin-top: 30px;
+      padding-top: 20px;
+      border-top: 1px solid #ddd;
+      text-align: center;
+      color: #666;
+      font-size: 14px;
+    }
+    .transaction-hash {
+      font-family: 'Courier New', monospace;
+      font-size: 12px;
+      word-break: break-all;
+      color: #666;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>Pago recibido</h1>
+    </div>
+
+    <p>Estimado/a {{employeeFirstName}} {{employeeLastName}},</p>
+
+    <p>Ha recibido un pago de {{organizationName}}.</p>
+
+    <div class="amount">
+      {{amount}}
+    </div>
+
+    <div class="details">
+      <h3>Detalles de la transacción</h3>
+      <p><strong>Monto:</strong> {{amount}}</p>
+      <p><strong>Fecha:</strong> {{paymentDate}}</p>
+      <p><strong>Hash de la transacción:</strong><br>
+        <span class="transaction-hash">{{transactionHash}}</span>
+      </p>
+    </div>
+
+    <center>
+      <a href="{{transactionUrl}}" class="transaction-link">Ver en el explorador de blockchain</a>
+    </center>
+
+    <p>Este pago se ha registrado correctamente en la red Stellar. Puede verificar la transacción utilizando el enlace anterior.</p>
+
+    <div class="footer">
+      <p>Esta es una notificación automática de {{organizationName}}.</p>
+      <p>Si tiene alguna pregunta, comuníquese con su administrador de nómina.</p>
+    </div>
+  </div>
+</body>
+</html>

@@ -9,6 +9,7 @@ export const PAYROLL_QUEUE_NAME = 'payroll-processing';
 export const NOTIFICATION_QUEUE_NAME = 'payment-notifications';
 export const SCHEDULER_QUEUE_NAME = 'payroll-scheduler';
 export const TX_VERIFICATION_QUEUE_NAME = 'tx-verification';
+export const PERSONAL_DATA_EXPORT_QUEUE_NAME = 'personal-data-export';
 
 export const DLQ_PREFIX = 'dlq';
 
@@ -72,4 +73,11 @@ export const txVerificationQueueConfig: DefaultJobOptions = {
   removeOnFail: {
     age: 604800,
   },
+};
+
+export const personalDataExportQueueConfig: DefaultJobOptions = {
+  attempts: 3,
+  backoff: { type: 'exponential' as const, delay: 5000 },
+  removeOnComplete: { age: 86400, count: 1000 },
+  removeOnFail: { age: 604800 },
 };

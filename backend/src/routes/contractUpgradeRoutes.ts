@@ -111,6 +111,12 @@ router.post(
  *                 type: string
  *               initiatedBy:
  *                 type: string
+ *               targetVersion:
+ *                 type: string
+ *               migrationEntrypoints:
+ *                 type: array
+ *                 items:
+ *                   type: string
  *     responses:
  *       200:
  *         description: Success

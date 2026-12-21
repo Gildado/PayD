@@ -59,3 +59,15 @@ strip = true
 [profile.release-with-logs]
 debug-assertions = true
 inherits = "release"
+
+# contracts/<target-crate>/Cargo.toml (only if using explicit [[test]] targets instead of tests/*.rs)
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+
+[[test]]
+name = "rbac_tests"
+path = "tests/rbac_tests.rs"
+
+[[test]]
+name = "metadata_tests"
+path = "tests/metadata_tests.rs"
