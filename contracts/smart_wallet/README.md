@@ -28,6 +28,9 @@ Enterprise payroll and multisig treasury management require flexible multisig au
 | `set_threshold` | `env: Env, threshold: u32` | `Result<(), WalletError>` | Contract Auth | Updates signature threshold. Requires current wallet multisig auth. |
 | `add_signer` | `env: Env, new_signer: SignerKey` | `Result<(), WalletError>` | Contract Auth | Adds a new signer key. Requires current wallet multisig auth. |
 | `remove_signer` | `env: Env, signer: SignerKey` | `Result<(), WalletError>` | Contract Auth | Removes an existing signer key. Requires current wallet multisig auth. |
+| `deployed_version` | `env: Env` | `String` | Public | Returns the version recorded by the latest `mark_upgrade`, or the compiled version if none has been recorded. |
+| `upgrade_history` | `env: Env` | `Vec<UpgradeRecord>` | Public | Returns every recorded upgrade, oldest first. |
+| `mark_upgrade` | `env: Env, new_version: String` | `Result<(), WalletError>` | Contract Auth (signer threshold) | Appends an audit record and emits `ContractUpgradedEvent`. Rejects an unchanged version with `UpgradeVersionUnchanged`. Records the upgrade only; it does not replace the WASM. |
 | `__check_auth` | `env: Env, signature_payload: Hash<32>, signatures: Vec<SignatureProof>, auth_context: Vec<Context>` | `Result<(), WalletError>` | Soroban System | Custom account auth callback; verifies M-of-N signatures against registered signers. |
 
 ---
@@ -40,6 +43,19 @@ State is maintained in Soroban `Instance` storage for fast, low-cost verificatio
 |---|---|---|---|
 | `DataKey::Signers` | Instance | `Vec<SignerKey>` | Vector of registered `Ed25519` or `Secp256k1` signer keys. |
 | `DataKey::Threshold` | Instance | `u32` | M-of-N signature threshold required for authorization. |
+| `DataKey::ContractVersion` | Persistent | `String` | Version recorded by the latest `mark_upgrade`. |
+| `DataKey::UpgradeHistory` | Persistent | `Vec<UpgradeRecord>` | Append-only upgrade audit trail. Extended with the shared persistent TTL policy (threshold 20,000 / extend-to 120,000 ledgers). |
+
+---
+
+## Upgrade Authorization Model
+
+`smart_wallet` has no single admin, so no one address can record an upgrade alone:
+
+- `mark_upgrade` calls `env.current_contract_address().require_auth()`, the same rule as `set_threshold`, `add_signer`, `remove_signer` and `migrate`.
+- The host satisfies that requirement only through `__check_auth`, which accepts it only when at least `threshold` distinct registered signers have signed the payload.
+- With a threshold above 1, no single signer can record an upgrade alone. The `admin` field in each `UpgradeRecord` and `ContractUpgradedEvent` is the wallet's own address.
+- Recording an upgrade does not replace the WASM. Install the new WASM through the deployment runbook, then record it.
 
 ---
 

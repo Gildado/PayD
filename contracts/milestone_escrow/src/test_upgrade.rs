@@ -8,7 +8,7 @@
 use super::*;
 use soroban_sdk::{
     Address, Env, String, Vec,
-    testutils::{Address as _, Ledger},
+    testutils::{Address as _, Events as _, Ledger},
     token,
 };
 
@@ -101,4 +101,82 @@ fn test_migrate_advances_then_rejects_downgrade() {
 fn test_migrate_exceeds_compiled_version_panics() {
     let (_, _, _, _, _, client) = setup_me();
     client.migrate(&(STATE_VERSION + 1));
+}
+
+// ── Issue #2048: mark_upgrade audit trail ─────────────────────────────────────
+
+/// Each mark_upgrade appends a record and moves the deployed version forward.
+#[test]
+fn test_mark_upgrade_records_history_and_version() {
+    let (env, _, _, _, _, client) = setup_me();
+    assert_eq!(client.deployed_version(), String::from_str(&env, VERSION));
+    assert_eq!(client.upgrade_history().len(), 0);
+
+    client.mark_upgrade(&String::from_str(&env, "0.0.2"));
+    client.mark_upgrade(&String::from_str(&env, "0.0.3"));
+
+    assert_eq!(client.deployed_version(), String::from_str(&env, "0.0.3"));
+    let history = client.upgrade_history();
+    assert_eq!(history.len(), 2);
+
+    let first = history.get(0).unwrap();
+    assert_eq!(first.previous_version, String::from_str(&env, VERSION));
+    assert_eq!(first.new_version, String::from_str(&env, "0.0.2"));
+
+    let second = history.get(1).unwrap();
+    assert_eq!(second.previous_version, String::from_str(&env, "0.0.2"));
+    assert_eq!(second.new_version, String::from_str(&env, "0.0.3"));
+}
+
+/// Re-recording the version that is already deployed is rejected.
+#[test]
+fn test_mark_upgrade_rejects_unchanged_version() {
+    let (env, _, _, _, _, client) = setup_me();
+    let result = client.try_mark_upgrade(&String::from_str(&env, VERSION));
+    assert_eq!(result, Err(Ok(ContractError::UpgradeVersionUnchanged)));
+    assert_eq!(client.upgrade_history().len(), 0);
+}
+
+/// Without admin authorization, mark_upgrade fails and nothing is recorded.
+#[test]
+fn test_mark_upgrade_rejects_unauthorized_caller() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(MilestoneEscrowContract, ());
+    let client = MilestoneEscrowContractClient::new(&env, &contract_id);
+    client.initialize(&admin);
+
+    let result = client.try_mark_upgrade(&String::from_str(&env, "0.0.2"));
+    assert!(result.is_err(), "mark_upgrade must require admin authorization");
+    assert_eq!(client.upgrade_history().len(), 0);
+    assert_eq!(client.deployed_version(), String::from_str(&env, VERSION));
+}
+
+/// A successful mark_upgrade emits exactly one ContractUpgradedEvent.
+#[test]
+fn test_mark_upgrade_emits_event() {
+    let (env, _, _, _, _, client) = setup_me();
+    let before = env.events().all().len();
+    client.mark_upgrade(&String::from_str(&env, "0.0.2"));
+    assert_eq!(env.events().all().len(), before + 1);
+}
+
+/// The upgrade history is persisted with the shared persistent TTL policy.
+#[test]
+fn test_upgrade_history_extends_persistent_ttl() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let contract_id = env.register(MilestoneEscrowContract, ());
+    let client = MilestoneEscrowContractClient::new(&env, &contract_id);
+    client.initialize(&admin);
+    client.mark_upgrade(&String::from_str(&env, "0.0.2"));
+
+    let ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&DataKey::UpgradeHistory)
+    });
+    assert!(
+        ttl >= PERSISTENT_TTL_EXTEND_TO - 1,
+        "upgrade history must be extended to PERSISTENT_TTL_EXTEND_TO"
+    );
 }

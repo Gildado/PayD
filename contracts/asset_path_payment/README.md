@@ -30,6 +30,7 @@ Executing cross-asset payments directly on-chain via liquidity pools or orderboo
 | `initiate_path_payment` | `env: Env, from: Address, to: Address, source_asset: Address, dest_asset: Address, source_amount: i128, dest_min_amount: i128, maximum_source_amount: i128, path: Vec<Address>` | `Result<u64, PathPaymentError>` | Sender Auth | Transfers source tokens to contract escrow and creates pending path payment record. |
 | `complete_path_payment` | `env: Env, payment_id: u64, actual_source_amount: i128, actual_dest_amount: i128` | `Result<(), PathPaymentError>` | Admin Auth | Completes path payment, verifies slippage, and updates payment record. |
 | `fail_path_payment` | `env: Env, payment_id: u64, error_code: u32, error_message: String, partial_failure: bool` | `Result<(), PathPaymentError>` | Admin Auth | Marks path payment as failed with diagnostic error details. |
+| `expire_path_payment` | `env: Env, payment_id: u64` | `Result<(), PathPaymentError>` | Admin Auth | Expires a pending payment once its timeout has passed (ledger sequence strictly greater than initiation ledger + `PATH_PAYMENT_TIMEOUT_LEDGERS`, 17,280). Sets status to `expired`; one-way. Moves no funds; the admin recovers escrowed tokens with `withdraw`. Returns `PaymentNotExpired` before the timeout (or when no expiry is recorded), `PaymentNotPending` on a repeat call or after completion/failure. |
 | `get_payment` | `env: Env, payment_id: u64` | `Option<PathPaymentRecord>` | Public | Reads path payment record by ID. |
 | `get_payment_count` | `env: Env` | `u64` | Public | Reads total count of initiated path payments. |
 | `withdraw` | `env: Env, asset: Address, amount: i128, to: Address` | `Result<(), PathPaymentError>` | Admin Auth | Admin function to withdraw escrowed tokens for refund settlement. |
@@ -46,6 +47,7 @@ State is maintained in `Persistent` and `Temporary` storage domains.
 | `DataKey::PaymentCount` | Persistent | `u64` | Global counter for path payment IDs. |
 | `DataKey::Paused` | Persistent | `bool` | Emergency circuit breaker pause flag. |
 | `DataKey::Payment(u64)` | Persistent | `PathPaymentRecord` | Payment record indexed by `payment_id` (Issue #1589: moved from Temporary to Persistent for long-term audit trail). |
+| `DataKey::PaymentExpiry(u64)` | Persistent | `u32` | Ledger sequence after which the payment may be expired. Written at initiation, kept separate so the `PathPaymentRecord` layout is unchanged (Issue #2050). |
 
 ### TTL Maintenance Strategy (Issue #1589)
 - Administrative keys (`Admin`, `PaymentCount`, `Paused`) use `PERSISTENT_TTL_EXTEND_TO` (120,000 ledgers).
@@ -115,7 +117,7 @@ The following edge-case tests verify price-manipulation resistance:
 3. **Escrow Atomicity**:
    - Token transfer failure during `withdraw` or `initiate_path_payment` panics and reverts the transaction cleanly.
 4. **Circuit Breaker (`Paused` state)**:
-   - When paused, `initiate_path_payment`, `complete_path_payment`, `fail_path_payment`, and `withdraw` are rejected with `ContractPaused`.
+   - When paused, `initiate_path_payment`, `complete_path_payment`, `fail_path_payment`, `expire_path_payment`, and `withdraw` are rejected with `ContractPaused`.
 
 ---
 

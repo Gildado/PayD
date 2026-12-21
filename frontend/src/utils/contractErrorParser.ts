@@ -1,4 +1,5 @@
 import { xdr } from '@stellar/stellar-sdk';
+import contractErrorRegistry from '../generated/contractErrorRegistry.json';
 
 export interface ContractErrorDetail {
   code: string;
@@ -6,6 +7,29 @@ export interface ContractErrorDetail {
   suggestedAction: string;
   rawXdr?: string;
   errorContext?: string;
+}
+
+interface ContractErrorRegistry {
+  contracts: Record<string, Record<string, string>>;
+}
+
+// Generated from the #[contracterror] enums by scripts/generate-contract-error-registry.mjs.
+const REGISTRY: ContractErrorRegistry = contractErrorRegistry;
+
+/**
+ * Turns a Rust variant name such as `AlreadyInitialized` into `Already initialized`.
+ */
+export function humanizeVariant(variant: string): string {
+  const words = variant.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * Returns the variant name that `code` maps to in `contractName`'s error enum, if the
+ * registry knows it.
+ */
+export function getRegistryVariant(contractName: string, code: number): string | undefined {
+  return REGISTRY.contracts[contractName]?.[String(code)];
 }
 
 // Map of known contract error codes (from bulk_payment and general patterns)
@@ -90,13 +114,23 @@ const GENERIC_ERROR_PATTERNS: Array<{
  * @param rawMessage - Raw error message from simulation or execution
  * @returns Structured error detail if a known code is found, `null` otherwise
  */
-function parseContractCode(rawMessage: string): ContractErrorDetail | null {
+function parseContractCode(
+  rawMessage: string,
+  contractName?: string
+): ContractErrorDetail | null {
   const errorMatch = rawMessage.match(/Error\(Contract,\s*#?(\d+)\)/i);
   if (!errorMatch) {
     return null;
   }
 
   const code = parseInt(errorMatch[1] ?? '', 10);
+
+  // Codes overlap between contracts, so when the caller names the contract, use its
+  // registry entry instead of the bulk_payment-oriented mapping below.
+  if (contractName !== undefined) {
+    return describeContractCode(contractName, code);
+  }
+
   const mapped = CONTRACT_ERROR_MAPPING[code];
 
   if (mapped) {
@@ -110,6 +144,28 @@ function parseContractCode(rawMessage: string): ContractErrorDetail | null {
   return {
     code: `CONTRACT_ERR_${code}`,
     message: `Contract reverted with error code ${code}.`,
+    suggestedAction:
+      'Review the contract inputs and current state, then retry with corrected parameters.',
+  };
+}
+
+/**
+ * Describes contract error `code` using the registry entry for `contractName`.
+ */
+function describeContractCode(contractName: string, code: number): ContractErrorDetail {
+  const variant = getRegistryVariant(contractName, code);
+
+  if (variant) {
+    return {
+      code: `CONTRACT_ERR_${code}`,
+      message: humanizeVariant(variant),
+      suggestedAction: `Review the ${contractName} inputs and current state, then retry. (${variant})`,
+    };
+  }
+
+  return {
+    code: `CONTRACT_ERR_${code}`,
+    message: `Contract ${contractName} reverted with error code ${code}.`,
     suggestedAction:
       'Review the contract inputs and current state, then retry with corrected parameters.',
   };
@@ -142,15 +198,18 @@ function parseGenericContractError(rawMessage: string): ContractErrorDetail | nu
  *
  * @param resultXdr - Optional base64-encoded TransactionResult XDR
  * @param simulationError - Optional raw error message from simulation
+ * @param contractName - Optional contract the call targeted (e.g. `revenue_split`). When given,
+ *   `Error(Contract, #N)` codes are resolved against that contract's generated registry entry.
  * @returns A structured `ContractErrorDetail` object
  */
 export function parseContractError(
   resultXdr?: string,
-  simulationError?: string
+  simulationError?: string,
+  contractName?: string
 ): ContractErrorDetail {
   // 1. Check for known error messages in simulation string (Matches transactionSimulation.ts pattern)
   if (simulationError) {
-    const parsedContractCode = parseContractCode(simulationError);
+    const parsedContractCode = parseContractCode(simulationError, contractName);
     if (parsedContractCode) {
       return parsedContractCode;
     }

@@ -315,7 +315,8 @@ export default function RevenueSplitDashboard() {
     } catch (saveError) {
       const parsed = parseContractError(
         undefined,
-        saveError instanceof Error ? saveError.message : 'Failed to update allocations'
+        saveError instanceof Error ? saveError.message : 'Failed to update allocations',
+        'revenue_split'
       );
       setContractError(parsed);
       notifyPaymentFailure(parsed.message);

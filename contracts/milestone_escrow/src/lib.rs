@@ -49,6 +49,19 @@ pub enum ContractError {
     NoPendingAdminTransfer = 18,
     /// Pending admin transfer proposal has passed its expiry ledger.
     AdminTransferExpired = 19,
+    /// `mark_upgrade` was called with the version that is already recorded.
+    UpgradeVersionUnchanged = 20,
+}
+
+/// One entry in the on-chain upgrade audit trail written by `mark_upgrade`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct UpgradeRecord {
+    pub admin: Address,
+    pub previous_version: String,
+    pub new_version: String,
+    pub ledger_sequence: u32,
+    pub timestamp: u64,
 }
 
 #[contracttype]
@@ -92,6 +105,18 @@ pub enum DataKey {
     Paused,
     StateVersion,
     PendingAdmin,
+    /// Version recorded by the most recent `mark_upgrade` call.
+    ContractVersion,
+    /// Append-only list of `UpgradeRecord`s written by `mark_upgrade`.
+    UpgradeHistory,
+}
+
+#[contractevent]
+pub struct ContractUpgradedEvent {
+    pub admin: Address,
+    pub previous_version: String,
+    pub new_version: String,
+    pub ledger_sequence: u32,
 }
 
 #[contractevent]
@@ -382,6 +407,89 @@ impl MilestoneEscrowContract {
             .ok_or(ContractError::NotInitialized)?;
         admin.require_auth();
         Self::bump_core_ttl(&env);
+        Ok(())
+    }
+
+    /// Returns the version recorded by the latest `mark_upgrade`, or the compiled
+    /// `VERSION` when no upgrade has been recorded yet.
+    pub fn deployed_version(env: Env) -> String {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ContractVersion)
+            .unwrap_or_else(|| String::from_str(&env, VERSION))
+    }
+
+    /// Returns every upgrade recorded by `mark_upgrade`, oldest first.
+    pub fn upgrade_history(env: Env) -> Vec<UpgradeRecord> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::UpgradeHistory)
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Records a WASM upgrade in the on-chain audit trail and emits `ContractUpgradedEvent`.
+    ///
+    /// This only records the version change; it does not replace the contract WASM.
+    /// Call it after the new WASM is installed, following the deployment runbook.
+    ///
+    /// # Authorization
+    /// Admin-only: the stored admin must authorize the call. `new_version` must differ
+    /// from the currently deployed version, otherwise `UpgradeVersionUnchanged` is returned.
+    ///
+    /// # Upgrade procedure
+    /// 1. Bump `version` in `Cargo.toml` and build the new WASM.
+    /// 2. Install the new WASM using the deployment runbook.
+    /// 3. Call `mark_upgrade` with the new version and confirm the emitted event.
+    /// 4. Verify `upgrade_history` shows the expected entry.
+    pub fn mark_upgrade(env: Env, new_version: String) -> Result<(), ContractError> {
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Admin)
+            .ok_or(ContractError::NotInitialized)?;
+        admin.require_auth();
+
+        let previous_version = Self::deployed_version(env.clone());
+        if previous_version == new_version {
+            return Err(ContractError::UpgradeVersionUnchanged);
+        }
+
+        let mut history = Self::upgrade_history(env.clone());
+        history.push_back(UpgradeRecord {
+            admin: admin.clone(),
+            previous_version: previous_version.clone(),
+            new_version: new_version.clone(),
+            ledger_sequence: env.ledger().sequence(),
+            timestamp: env.ledger().timestamp(),
+        });
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::ContractVersion, &new_version);
+        env.storage()
+            .persistent()
+            .extend_ttl(
+                &DataKey::ContractVersion,
+                PERSISTENT_TTL_THRESHOLD,
+                PERSISTENT_TTL_EXTEND_TO,
+            );
+        env.storage()
+            .persistent()
+            .set(&DataKey::UpgradeHistory, &history);
+        env.storage().persistent().extend_ttl(
+            &DataKey::UpgradeHistory,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+        Self::bump_core_ttl(&env);
+
+        ContractUpgradedEvent {
+            admin,
+            previous_version,
+            new_version,
+            ledger_sequence: env.ledger().sequence(),
+        }
+        .publish(&env);
         Ok(())
     }
 

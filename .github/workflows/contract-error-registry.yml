@@ -1,0 +1,44 @@
+name: Contract Error Registry
+
+# Fails when the generated contract error registry or docs drift from the
+# #[contracterror] enums in contracts/*/src/lib.rs.
+
+on:
+  pull_request:
+    paths:
+      - "contracts/**/src/lib.rs"
+      - "scripts/generate-contract-error-registry.mjs"
+      - "scripts/gen_contract_errors.sh"
+      - "frontend/src/generated/contractErrorRegistry.json"
+      - "docs/CONTRACT_ERRORS.md"
+      - ".github/workflows/contract-error-registry.yml"
+  push:
+    branches: [main]
+    paths:
+      - "contracts/**/src/lib.rs"
+      - "scripts/generate-contract-error-registry.mjs"
+      - "scripts/gen_contract_errors.sh"
+      - "frontend/src/generated/contractErrorRegistry.json"
+      - "docs/CONTRACT_ERRORS.md"
+      - ".github/workflows/contract-error-registry.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  registry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check the frontend error registry is generated from the Rust enums
+        run: node scripts/generate-contract-error-registry.mjs --check
+
+      - name: Check the error code docs are generated from the Rust enums
+        run: |
+          bash scripts/gen_contract_errors.sh "$RUNNER_TEMP/CONTRACT_ERRORS.md"
+          diff -u docs/CONTRACT_ERRORS.md "$RUNNER_TEMP/CONTRACT_ERRORS.md"

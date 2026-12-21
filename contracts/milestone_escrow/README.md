@@ -38,6 +38,9 @@ Projects and freelance contracts often require releasing payments incrementally 
 | `get_escrow` | `e: Env, escrow_id: u64` | `Result<EscrowRecord, ContractError>` | Public | Reads escrow record by ID. |
 | `get_escrow_count` | `env: Env` | `u64` | Public | Reads total count of created escrows. |
 | `get_releasable_amount` | `e: Env, escrow_id: u64` | `Result<i128, ContractError>` | Public | Calculates sum of all approved but unreleased milestone amounts. |
+| `deployed_version` | `env: Env` | `String` | Public | Returns the version recorded by the latest `mark_upgrade`, or the compiled version if none has been recorded. |
+| `upgrade_history` | `env: Env` | `Vec<UpgradeRecord>` | Public | Returns every recorded upgrade, oldest first (admin, previous/new version, ledger sequence, timestamp). |
+| `mark_upgrade` | `env: Env, new_version: String` | `Result<(), ContractError>` | Admin Auth | Appends an audit record and emits `ContractUpgradedEvent`. Rejects an unchanged version with `UpgradeVersionUnchanged`. Records the upgrade only; it does not replace the WASM. |
 
 ---
 
