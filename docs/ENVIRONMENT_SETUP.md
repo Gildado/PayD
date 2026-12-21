@@ -165,6 +165,26 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - Monitor logs for 429 (Too Many Requests) errors
 - Adjust based on actual usage patterns
 
+#### Secrets Management (Secrets Manager)
+
+PayD loads required production secrets at startup via `config/secretsManager.ts`. Secrets support two providers (`env` and `aws`) and are redacted from logs to prevent accidental leaks.
+
+| Variable                          | Purpose                                                        | Values                              | Default            |
+| --------------------------------- | -------------------------------------------------------------- | ----------------------------------- | ------------------ |
+| `SECRETS_MANAGER_ENABLED`         | Load required secrets from a secrets manager at startup        | `true`, `false`                     | `false`            |
+| `SECRETS_MANAGER_PROVIDER`        | Secrets backend                                                | `env`, `aws`                        | `env`              |
+| `SECRETS_MANAGER_AWS_REGION`      | AWS region when using AWS Secrets Manager                      | AWS region (e.g. `us-east-1`)       | `us-east-1`        |
+| `PAGINATION_MAX_PAGE_SIZE`        | Maximum page size allowed for paginated API requests           | Positive integer                    | `500`              |
+| `WEBHOOK_CONSECUTIVE_FAILURE_THRESHOLD` | Consecutive webhook delivery failures before auto-disabling | Positive integer                    | `5`                |
+
+**Secret redaction**: `redactSecrets()` masks `password`, `secret`, `api_key`, `token`, `jwt_secret`, `database_url`, and `redis_url` values in captured logs and error output so secrets never reach logs.
+
+**Secret rotation**: When using the `aws` provider, the `onRotation` callback (set in `SecretsConfig`) is invoked whenever a cached secret value changes, allowing listeners to rotate derived credentials. Rotation callback failures are logged and do not block secret retrieval.
+
+- Never log or expose `JWT_SECRET`, `JWT_REFRESH_SECRET`, or database URLs
+- Rotate secrets regularly, especially in production
+- Prefer AWS Secrets Manager or HashiCorp Vault over `env` provider in production
+
 #### Stellar Network Configuration
 
 | Variable                     | Purpose                           | Values                                        | Default                                      |

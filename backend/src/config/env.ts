@@ -94,6 +94,14 @@ const envSchema = z.object({
   STELLAR_RETRY_DELAY_MS: z.string().default('1000'),
   STELLAR_RETRY_DELAY_MAX_MS: z.string().default('10000'),
   IDEMPOTENCY_TTL_SECONDS: z.string().default('86400'),
+  WEBHOOK_CONSECUTIVE_FAILURE_THRESHOLD: z
+    .string()
+    .regex(/^[1-9]\d*$/, 'WEBHOOK_CONSECUTIVE_FAILURE_THRESHOLD must be a positive integer')
+    .default('5'),
+  PAGINATION_MAX_PAGE_SIZE: z
+    .string()
+    .regex(/^[1-9]\d*$/, 'PAGINATION_MAX_PAGE_SIZE must be a positive integer')
+    .default('500'),
 }).refine((env) => env.JWT_SECRET !== env.JWT_REFRESH_SECRET, {
   message: 'JWT_REFRESH_SECRET must be different from JWT_SECRET',
   path: ['JWT_REFRESH_SECRET'],
