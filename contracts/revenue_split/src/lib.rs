@@ -10,6 +10,9 @@ use soroban_sdk::{
 mod test;
 
 #[cfg(test)]
+mod test_budget;
+
+#[cfg(test)]
 mod test_admin_transfer;
 #[cfg(test)]
 mod test_fuzz;

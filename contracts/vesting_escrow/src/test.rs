@@ -233,6 +233,65 @@ fn partial_clawback_amount_exceeds_total_returns_invariant_violation() {
     assert_eq!(result, Err(Ok(ContractError::ClawbackBelowClaimed)));
 }
 
+// Issue #2097: keep claim resource use bounded after repeated schedule changes.
+// Update these committed ceilings explicitly when a measured regression is accepted.
+const CLAIM_AFTER_EXTENSIONS_CPU_CEILING: u64 = 20_000_000;
+const CLAIM_AFTER_EXTENSIONS_MEMORY_CEILING: u64 = 2_000_000;
+const BUDGET_TOLERANCE_PERCENT: u64 = 5;
+
+#[test]
+fn test_budget_regression_claim_after_many_schedule_extensions() {
+    let (e, funder, beneficiary, clawback_admin, admin, token_contract, token_client, _, client) =
+        setup();
+    init_default(
+        &client,
+        &e,
+        &funder,
+        &beneficiary,
+        &token_contract,
+        &clawback_admin,
+        &admin,
+    );
+
+    for _ in 0..50 {
+        client.extend_vesting(&1_000);
+    }
+
+    let config = client.get_config();
+    e.ledger()
+        .set_timestamp(config.start_time + config.duration_seconds / 2);
+
+    e.budget().reset_default();
+    let budget_before = e.budget();
+    client.claim();
+    let budget_after = e.budget();
+
+    let cpu_used = budget_before.cpu_instructions() - budget_after.cpu_instructions();
+    let memory_used = budget_before.mem_bytes() - budget_after.mem_bytes();
+    let cpu_limit =
+        CLAIM_AFTER_EXTENSIONS_CPU_CEILING * (100 + BUDGET_TOLERANCE_PERCENT) / 100;
+    let memory_limit =
+        CLAIM_AFTER_EXTENSIONS_MEMORY_CEILING * (100 + BUDGET_TOLERANCE_PERCENT) / 100;
+
+    assert!(
+        cpu_used <= cpu_limit,
+        "claim CPU usage {} exceeds ceiling {} (+{}% tolerance: {}) after 50 extensions",
+        cpu_used,
+        CLAIM_AFTER_EXTENSIONS_CPU_CEILING,
+        BUDGET_TOLERANCE_PERCENT,
+        cpu_limit
+    );
+    assert!(
+        memory_used <= memory_limit,
+        "claim memory usage {} exceeds ceiling {} (+{}% tolerance: {}) after 50 extensions",
+        memory_used,
+        CLAIM_AFTER_EXTENSIONS_MEMORY_CEILING,
+        BUDGET_TOLERANCE_PERCENT,
+        memory_limit
+    );
+    assert_eq!(token_client.balance(&beneficiary), 5_000);
+}
+
 // â”€â”€ ISSUE #906 test â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
@@ -1024,13 +1083,6 @@ mod cliff_properties {
 }
 
 
-// -- TIMESTAMP MANIPULATION RESISTANCE TESTS (Issue #1615) --------------------
-
-#[test]
-fn claim_rejects_timestamp_regression() {
-    let (e, funder, beneficiary, clawback_admin, admin, token_contract, _, _, client) = setup();
-
-    let start_time = 1_000u64;
 // ─────────────────────────────────────────────────────────────────────────────
 // Issue #1595: Cliff/Duration Edge-Case Tests
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1188,9 +1240,11 @@ fn test_minimal_duration_one_second() {
     assert_eq!(vested_at_end, amount, "after 1 second with 1-second duration, all vested");
 }
 
+// -- TIMESTAMP MANIPULATION RESISTANCE TESTS (Issue #1615) --------------------
+
 #[test]
-fn test_same_second_claim_after_cliff() {
-    let (e, funder, beneficiary, clawback_admin, admin, token_contract, token_client, _, client) = setup();
+fn claim_rejects_timestamp_regression() {
+    let (e, funder, beneficiary, clawback_admin, admin, token_contract, _, _, client) = setup();
 
     let start_time = 1_000u64;
     let cliff_seconds = 100u64;
@@ -1205,9 +1259,6 @@ fn test_same_second_claim_after_cliff() {
         &beneficiary,
         &token_contract,
         &start_time,
-        &100u64,
-        &1000u64,
-        &10_000i128,
         &cliff_seconds,
         &duration_seconds,
         &amount,
@@ -1222,22 +1273,16 @@ fn test_same_second_claim_after_cliff() {
     let claimed_before = client.get_config().claimed_amount;
     assert!(claimed_before > 0, "first claim should succeed and record a vested amount");
 
-    // Simulate an anomalous/manipulated ledger timestamp moving backward on a
-    // later ledger. This must be rejected rather than silently recomputing a
-    // smaller (or stale) vested amount.
     e.ledger().set_timestamp(start_time + 50);
     e.ledger().set_sequence_number(102);
     let result = client.try_claim();
     assert_eq!(result, Err(Ok(ContractError::TimestampRegression)),
         "a backward-moving ledger timestamp must be rejected");
 
-    // State must be unchanged after the rejected call.
     let claimed_after = client.get_config().claimed_amount;
     assert_eq!(claimed_before, claimed_after,
         "rejected timestamp-regression claim must not alter claimed amount");
 
-    // A subsequent claim at a timestamp that is forward of the last observed
-    // value (not just forward of the manipulated one) must still succeed.
     e.ledger().set_timestamp(start_time + 400);
     e.ledger().set_sequence_number(103);
     client.claim();
@@ -1247,25 +1292,69 @@ fn test_same_second_claim_after_cliff() {
 }
 
 #[test]
+fn test_same_second_claim_after_cliff() {
+    let (e, funder, beneficiary, clawback_admin, admin, token_contract, token_client, _, client) =
+        setup();
+
+    let start_time = 1_000u64;
+    let cliff_seconds = 100u64;
+    let duration_seconds = 1_000u64;
+    let amount = 10_000i128;
+
+    e.ledger().set_timestamp(start_time);
+    e.ledger().set_sequence_number(100);
+    client.initialize(
+        &funder,
+        &beneficiary,
+        &token_contract,
+        &start_time,
+        &cliff_seconds,
+        &duration_seconds,
+        &amount,
+        &clawback_admin,
+        &admin,
+    );
+
+    e.ledger().set_timestamp(start_time + cliff_seconds);
+    e.ledger().set_sequence_number(101);
+    let vested = client.get_vested_amount();
+    assert_eq!(vested, 1_000, "at the cliff, 10% should be vested");
+
+    client.claim();
+    assert_eq!(token_client.balance(&beneficiary), vested);
+}
+
+#[test]
 fn clawback_rejects_timestamp_regression() {
     let (e, funder, beneficiary, clawback_admin, admin, token_contract, _, _, client) = setup();
 
     let start_time = 1_000u64;
     e.ledger().set_timestamp(start_time);
     e.ledger().set_sequence_number(200);
-    let initial_balance = token_client.balance(&beneficiary);
+    client.initialize(
+        &funder,
+        &beneficiary,
+        &token_contract,
+        &start_time,
+        &100u64,
+        &1_000u64,
+        &10_000i128,
+        &clawback_admin,
+        &admin,
+    );
 
-    // Advance to exactly at cliff boundary and claim in same second
-    e.ledger().set_timestamp(start_time + 100);
-    e.ledger().set_sequence_number(101);
-
-    let vested = client.get_vested_amount();
-    assert_eq!(vested, 1_000, "at cliff (100s into 1000s duration) should be 10% vested");
-
+    e.ledger().set_timestamp(start_time + 200);
+    e.ledger().set_sequence_number(201);
     client.claim();
 
-    let new_balance = token_client.balance(&beneficiary);
-    assert_eq!(new_balance - initial_balance, 1_000, "claim at cliff should transfer exactly cliff amount");
+    e.ledger().set_timestamp(start_time + 50);
+    e.ledger().set_sequence_number(202);
+    assert_eq!(
+        client.try_clawback(),
+        Err(Ok(ContractError::TimestampRegression)),
+        "clawback must reject a backward-moving ledger timestamp"
+    );
+    assert!(client.get_config().is_active);
 }
 
 #[test]
@@ -1343,27 +1432,6 @@ fn test_invariant_vesting_balance_equals_unresolved_liabilities() {
         &beneficiary,
         &token_contract,
         &start_time,
-        &100u64,
-        &1000u64,
-        &10_000i128,
-        &clawback_admin,
-        &admin,
-    );
-
-    e.ledger().set_timestamp(start_time + 200);
-    e.ledger().set_sequence_number(201);
-    client.claim();
-
-    // Move the clock backward before the clawback call.
-    e.ledger().set_timestamp(start_time + 50);
-    e.ledger().set_sequence_number(202);
-    let result = client.try_clawback();
-    assert_eq!(result, Err(Ok(ContractError::TimestampRegression)),
-        "clawback must also reject a backward-moving ledger timestamp");
-
-    let config = client.get_config();
-    assert!(config.is_active, "rejected clawback must not deactivate the grant");
-}
         &cliff_seconds,
         &duration_seconds,
         &total_amount,
@@ -1639,6 +1707,7 @@ fn test_claim_to_uses_beneficiary_auth_and_shared_accounting() {
     assert_eq!(tokens.balance(&destination), 5_000);
     assert_eq!(tokens.balance(&beneficiary), 0);
     assert_eq!(client.get_config().claimed_amount, 5_000);
+
     assert_eq!(client.get_claimable_amount(), 0);
     e.mock_all_auths();
     assert_eq!(client.try_claim(), Err(Ok(ContractError::LedgerReplayDetected)));
@@ -1674,6 +1743,9 @@ fn test_claim_to_rejects_destination_auth_and_self_destination() {
     assert_eq!(tokens.balance(&destination), 0);
     client.claim_to(&destination);
     assert_eq!(tokens.balance(&destination), 5_000);
+}
+
+#[test]
 fn admin_transfer_reproposal_accept_and_cancel_edges() {
     let (e, funder, beneficiary, clawback, admin, token, _, _, client) = setup();
     init_default(&client, &e, &funder, &beneficiary, &token, &clawback, &admin);
