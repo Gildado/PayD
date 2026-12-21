@@ -553,3 +553,384 @@ fn test_account_storage_ttl_extended_on_successful_operation() {
     });
     assert!(bumped_ttl >= crate::PERSISTENT_TTL_EXTEND_TO - 1);
 }
+
+// ── Issue #2091: TTL Extension Audit ─────────────────────────────────────────
+
+#[test]
+fn test_balance_ttl_extended_on_mint() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let account = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&account);
+
+    let balance_key = crate::DataKey::Balance(account.clone());
+    let initial_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&balance_key)
+    });
+
+    env.ledger().set_sequence_number(110_000);
+    let aged_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&balance_key)
+    });
+    assert!(aged_ttl < crate::PERSISTENT_TTL_THRESHOLD);
+
+    client.mint(&account, &100);
+    let bumped_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&balance_key)
+    });
+    assert!(bumped_ttl >= crate::PERSISTENT_TTL_EXTEND_TO - 1);
+}
+
+#[test]
+fn test_balance_ttl_extended_on_transfer_sender() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&sender);
+    client.authorize(&recipient);
+    client.mint(&sender, &1000);
+
+    env.ledger().set_sequence_number(110_000);
+
+    client.transfer(&sender, &recipient, &100);
+    let sender_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&crate::DataKey::Balance(sender.clone()))
+    });
+    assert!(sender_ttl >= crate::PERSISTENT_TTL_EXTEND_TO - 1);
+}
+
+#[test]
+fn test_balance_ttl_extended_on_transfer_recipient() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&sender);
+    client.authorize(&recipient);
+    client.mint(&sender, &1000);
+
+    env.ledger().set_sequence_number(110_000);
+
+    client.transfer(&sender, &recipient, &100);
+    let recipient_ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&crate::DataKey::Balance(recipient.clone()))
+    });
+    assert!(recipient_ttl >= crate::PERSISTENT_TTL_EXTEND_TO - 1);
+}
+
+#[test]
+fn test_balance_ttl_extended_on_clawback() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let account = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&account);
+    client.mint(&account, &1000);
+
+    env.ledger().set_sequence_number(110_000);
+
+    client.clawback(&account, &100);
+    let ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&crate::DataKey::Balance(account.clone()))
+    });
+    assert!(ttl >= crate::PERSISTENT_TTL_EXTEND_TO - 1);
+}
+
+#[test]
+fn test_frozen_status_ttl_extended_on_freeze() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let account = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&account);
+
+    env.ledger().set_sequence_number(110_000);
+
+    client.freeze(&account);
+    let frozen_key = crate::DataKey::Frozen(account.clone());
+    let ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&frozen_key)
+    });
+    assert!(ttl >= crate::PERSISTENT_TTL_EXTEND_TO - 1);
+}
+
+#[test]
+fn test_frozen_status_ttl_extended_on_unfreeze() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let account = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&account);
+    client.freeze(&account);
+
+    env.ledger().set_sequence_number(110_000);
+
+    client.unfreeze(&account);
+    let frozen_key = crate::DataKey::Frozen(account.clone());
+    let ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&frozen_key)
+    });
+    assert!(ttl >= crate::PERSISTENT_TTL_EXTEND_TO - 1);
+}
+
+#[test]
+fn test_authorized_status_ttl_extended_on_revoke() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let account = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&account);
+
+    env.ledger().set_sequence_number(110_000);
+
+    client.revoke(&account);
+    let auth_key = crate::DataKey::Authorized(account.clone());
+    let ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&auth_key)
+    });
+    assert!(ttl >= crate::PERSISTENT_TTL_EXTEND_TO - 1);
+}
+
+#[test]
+fn test_balance_survives_ledger_advancement_past_default_ttl() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let account = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&account);
+    client.mint(&account, &1000);
+
+    env.ledger().set_sequence_number(1 + crate::PERSISTENT_TTL_EXTEND_TO as u32 + 1000);
+
+    let balance = client.balance(&account);
+    assert_eq!(balance, 1000);
+}
+
+#[test]
+fn test_frozen_status_survives_ledger_advancement_past_default_ttl() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(1);
+    let contract_id = env.register(OrgUsdContract, ());
+    let client = OrgUsdContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let account = Address::generate(&env);
+
+    client.initialize(&admin);
+    client.authorize(&account);
+    client.freeze(&account);
+
+    env.ledger().set_sequence_number(1 + crate::PERSISTENT_TTL_EXTEND_TO as u32 + 1000);
+
+    assert!(client.is_frozen(&account));
+}
+
+// ── Issue #2090: Authorization Semantics Matrix ──────────────────────────────
+
+/// Matrix test: (authorized, frozen) × (mint, transfer, burn, clawback)
+/// Tests all 8 combinations of authorization and freeze state with operations.
+///
+/// | State         | Mint | Transfer Out | Burn | Clawback | Comments
+/// |---------------|------|-------------|------|----------|----------
+/// | Auth+Unfrozen | ✓    | ✓           | ✓    | ✓        | All ops allowed
+/// | Auth+Frozen   | ✗    | ✗           | ✓    | ✓        | Frozen blocks mint/transfer
+/// | Unauth        | ✗    | ✗           | ✗    | ✓        | Unauthorized blocks all except clawback
+/// | Unauth+Frozen | ✗    | ✗           | ✗    | ✓        | Same behavior
+
+#[test]
+fn test_authz_authorized_unfrozen_allows_mint() {
+    let (env, client, _admin) = setup();
+    let account = setup_with_account(&client, &env);
+
+    client.mint(&account, &100);
+    assert_eq!(client.balance(&account), 100);
+}
+
+#[test]
+fn test_authz_authorized_unfrozen_allows_transfer_in() {
+    let (env, client, _admin) = setup();
+    let from = setup_with_account(&client, &env);
+    let to = setup_with_account(&client, &env);
+
+    client.mint(&from, &100);
+    client.transfer(&from, &to, &50);
+    assert_eq!(client.balance(&to), 50);
+}
+
+#[test]
+fn test_authz_authorized_unfrozen_allows_transfer_out() {
+    let (env, client, _admin) = setup();
+    let from = setup_with_account(&client, &env);
+    let to = setup_with_account(&client, &env);
+
+    client.mint(&from, &100);
+    client.transfer(&from, &to, &50);
+    assert_eq!(client.balance(&from), 50);
+}
+
+#[test]
+fn test_authz_authorized_unfrozen_allows_burn() {
+    let (env, client, _admin) = setup();
+    let account = setup_with_account(&client, &env);
+
+    client.mint(&account, &100);
+    client.burn(&account, &50);
+    assert_eq!(client.balance(&account), 50);
+}
+
+#[test]
+fn test_authz_authorized_unfrozen_allows_clawback() {
+    let (env, client, _admin) = setup();
+    let account = setup_with_account(&client, &env);
+
+    client.mint(&account, &100);
+    client.clawback(&account, &50);
+    assert_eq!(client.balance(&account), 50);
+}
+
+#[test]
+fn test_authz_authorized_frozen_rejects_mint() {
+    let (env, client, _admin) = setup();
+    let account = setup_with_account(&client, &env);
+
+    client.mint(&account, &100);
+    client.freeze(&account);
+
+    let result = client.try_mint(&account, &50);
+    assert_eq!(result, Err(Ok(OrgUsdError::AccountFrozen)));
+}
+
+#[test]
+fn test_authz_authorized_frozen_rejects_transfer_out() {
+    let (env, client, _admin) = setup();
+    let from = setup_with_account(&client, &env);
+    let to = setup_with_account(&client, &env);
+
+    client.mint(&from, &100);
+    client.freeze(&from);
+
+    let result = client.try_transfer(&from, &to, &50);
+    assert_eq!(result, Err(Ok(OrgUsdError::AccountFrozen)));
+}
+
+#[test]
+fn test_authz_authorized_frozen_rejects_transfer_in() {
+    let (env, client, _admin) = setup();
+    let from = setup_with_account(&client, &env);
+    let to = setup_with_account(&client, &env);
+
+    client.mint(&from, &100);
+    client.freeze(&to);
+
+    let result = client.try_transfer(&from, &to, &50);
+    assert_eq!(result, Err(Ok(OrgUsdError::AccountFrozen)));
+}
+
+#[test]
+fn test_authz_authorized_frozen_allows_burn() {
+    let (env, client, _admin) = setup();
+    let account = setup_with_account(&client, &env);
+
+    client.mint(&account, &100);
+    client.freeze(&account);
+    client.burn(&account, &50);
+    assert_eq!(client.balance(&account), 50);
+}
+
+#[test]
+fn test_authz_authorized_frozen_allows_clawback() {
+    let (env, client, _admin) = setup();
+    let account = setup_with_account(&client, &env);
+
+    client.mint(&account, &100);
+    client.freeze(&account);
+    client.clawback(&account, &50);
+    assert_eq!(client.balance(&account), 50);
+}
+
+#[test]
+fn test_authz_unauthorized_rejects_mint() {
+    let (env, client, _admin) = setup();
+    let account = Address::generate(&env);
+
+    let result = client.try_mint(&account, &100);
+    assert_eq!(result, Err(Ok(OrgUsdError::AccountNotAuthorized)));
+}
+
+#[test]
+fn test_authz_unauthorized_rejects_transfer_in() {
+    let (env, client, _admin) = setup();
+    let from = setup_with_account(&client, &env);
+    let to = Address::generate(&env);
+
+    client.mint(&from, &100);
+
+    let result = client.try_transfer(&from, &to, &50);
+    assert_eq!(result, Err(Ok(OrgUsdError::AccountNotAuthorized)));
+}
+
+#[test]
+fn test_authz_unauthorized_rejects_burn() {
+    let (env, client, _admin) = setup();
+    let account = Address::generate(&env);
+
+    let result = client.try_burn(&account, &50);
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_authz_unauthorized_allows_clawback() {
+    let (env, client, _admin) = setup();
+    let account = Address::generate(&env);
+
+    client.authorize(&account);
+    client.mint(&account, &100);
+    client.revoke(&account);
+
+    client.clawback(&account, &50);
+    assert_eq!(client.balance(&account), 50);
+}
