@@ -210,6 +210,8 @@ impl MilestoneEscrowContract {
     }
 
     pub fn set_admin(env: Env, new_admin: Address) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()
@@ -240,6 +242,8 @@ impl MilestoneEscrowContract {
     }
 
     pub fn propose_admin_transfer(env: Env, proposed_admin: Address) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()
@@ -276,6 +280,8 @@ impl MilestoneEscrowContract {
     }
 
     pub fn accept_admin_transfer(env: Env) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let record: PendingAdminTransfer = env
             .storage()
             .persistent()
@@ -309,6 +315,8 @@ impl MilestoneEscrowContract {
     }
 
     pub fn cancel_admin_transfer(env: Env) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()
@@ -365,6 +373,8 @@ impl MilestoneEscrowContract {
     }
 
     pub fn bump_ttl(env: Env) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()
@@ -879,6 +889,8 @@ impl MilestoneEscrowContract {
     /// Advances `StateVersion` to `to_version`. Rejects downgrades, no-ops,
     /// and targets exceeding the compiled constant.
     pub fn migrate(env: Env, to_version: u32) -> Result<(), ContractError> {
+        Self::require_not_paused(&env)?;
+
         let admin: Address = env
             .storage()
             .persistent()

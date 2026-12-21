@@ -1443,3 +1443,126 @@ fn test_milestone_get_pending_admin_returns_none_when_expired() {
         .set_sequence_number(1 + ADMIN_TRANSFER_EXPIRY_LEDGERS + 1);
     assert_eq!(client.get_pending_admin(), None);
 }
+
+/// Comprehensive test: verify that EVERY mutating entrypoint is rejected while paused,
+/// and that read-only getters still work correctly during pause.
+#[test]
+fn test_all_mutating_entrypoints_rejected_while_paused() {
+    let (e, admin, token, _) = setup();
+    let client = new_client(&e);
+    client.mock_all_auths().initialize(&admin);
+
+    // Pause the contract
+    client.mock_all_auths().set_paused(true);
+    assert!(client.is_paused());
+
+    // All read-only operations MUST still work while paused
+    assert!(client.get_escrow_count() >= 0);
+    let _ = client.get_admin();
+    let _ = client.get_pending_admin();
+
+    // The pause getter itself must work
+    assert!(client.is_paused());
+
+    // Name/version/author must work
+    let _ = client.name();
+    let _ = client.version();
+    let _ = client.author();
+
+    // All MUTATING operations must be rejected with ContractPaused error
+    let sender = Address::generate(&e);
+    let milestone_admin = Address::generate(&e);
+
+    assert_eq!(
+        client.mock_all_auths().try_create_escrow(
+            &sender,
+            &token,
+            100,
+            &milestone_admin,
+            &[1000, 2000],
+        ),
+        Err(Ok(ContractError::ContractPaused)),
+        "create_escrow() should reject while paused"
+    );
+
+    // Need to create an escrow while unpaused to test other operations
+    client.mock_all_auths().set_paused(false);
+    client.mock_all_auths().create_escrow(
+        &sender,
+        &token,
+        100,
+        &milestone_admin,
+        &[1000, 2000],
+    );
+    client.mock_all_auths().set_paused(true);
+
+    // Now test mutation operations on the escrow
+    assert_eq!(
+        client.mock_all_auths().try_approve_milestone(0, 0),
+        Err(Ok(ContractError::ContractPaused)),
+        "approve_milestone() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_release_milestone(0, 0),
+        Err(Ok(ContractError::ContractPaused)),
+        "release_milestone() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_release_milestones_batch(0, &[0]),
+        Err(Ok(ContractError::ContractPaused)),
+        "release_milestones_batch() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_cancel_escrow(0),
+        Err(Ok(ContractError::ContractPaused)),
+        "cancel_escrow() should reject while paused"
+    );
+
+    // Admin-only mutations must be rejected due to pause
+    let new_admin = Address::generate(&e);
+    assert_eq!(
+        client.mock_all_auths().try_set_admin(&new_admin),
+        Err(Ok(ContractError::ContractPaused)),
+        "set_admin() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_propose_admin_transfer(&new_admin),
+        Err(Ok(ContractError::ContractPaused)),
+        "propose_admin_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_accept_admin_transfer(),
+        Err(Ok(ContractError::ContractPaused)),
+        "accept_admin_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_cancel_admin_transfer(),
+        Err(Ok(ContractError::ContractPaused)),
+        "cancel_admin_transfer() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_bump_ttl(),
+        Err(Ok(ContractError::ContractPaused)),
+        "bump_ttl() should reject while paused"
+    );
+
+    assert_eq!(
+        client.mock_all_auths().try_migrate(2),
+        Err(Ok(ContractError::ContractPaused)),
+        "migrate() should reject while paused"
+    );
+
+    // Unpause and verify operations resume
+    client.mock_all_auths().set_paused(false);
+    assert!(!client.is_paused());
+
+    // Should be able to call operations again
+    assert!(client.mock_all_auths().try_approve_milestone(0, 0).is_ok());
+}
