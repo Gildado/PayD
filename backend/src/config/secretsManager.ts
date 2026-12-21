@@ -6,11 +6,45 @@ interface SecretsConfig {
   provider: SecretsProvider;
   awsRegion?: string;
   cacheTtlMs?: number;
+  onRotation?: (secretName: string, oldValue: string, newValue: string) => void;
 }
 
 const cache = new Map<string, { value: string; expiresAt: number }>();
 
 let secretsClient: any = null;
+
+// List of secret patterns that should never appear in logs
+const SECRET_PATTERNS = [
+  /password\s*[:=]\s*\S+/gi,
+  /secret\s*[:=]\s*\S+/gi,
+  /api[_-]?key\s*[:=]\s*\S+/gi,
+  /token\s*[:=]\s*\S+/gi,
+  /jwt[_-]?secret\s*[:=]\s*\S+/gi,
+  /database[_-]?url\s*[:=]\s*\S+/gi,
+  /redis[_-]?url\s*[:=]\s*\S+/gi,
+];
+
+/**
+ * Redacts potential secret values from a string to prevent leaks in logs.
+ * This is a defence-in-depth measure to ensure secrets never reach logs.
+ */
+export function redactSecrets(input: string): string {
+  let redacted = input;
+  for (const pattern of SECRET_PATTERNS) {
+    redacted = redacted.replace(pattern, (match) => {
+      const parts = match.split('=');
+      if (parts.length === 2) {
+        return `${parts[0]}=***REDACTED***`;
+      }
+      const colonParts = match.split(':');
+      if (colonParts.length === 2) {
+        return `${colonParts[0]}:***REDACTED***`;
+      }
+      return '***REDACTED***';
+    });
+  }
+  return redacted;
+}
 
 async function initAwsClient(region: string): Promise<any> {
   if (secretsClient) {
@@ -28,7 +62,7 @@ async function initAwsClient(region: string): Promise<any> {
   }
 }
 
-async function getAwsSecret(secretName: string, region: string): Promise<string> {
+async function getAwsSecret(secretName: string, region: string, config?: SecretsConfig): Promise<string> {
   const cached = cache.get(secretName);
   if (cached && Date.now() < cached.expiresAt) {
     return cached.value;
@@ -46,12 +80,24 @@ async function getAwsSecret(secretName: string, region: string): Promise<string>
       throw new Error(`Invalid secret value for ${secretName}`);
     }
 
+    const oldValue = cached?.value;
+    const newValue = value;
+
     cache.set(secretName, {
-      value,
+      value: newValue,
       expiresAt: Date.now() + (3600 * 1000), // 1 hour cache
     });
 
-    return value;
+    // Invoke rotation callback if value changed and callback is provided
+    if (config?.onRotation && oldValue && oldValue !== newValue) {
+      try {
+        config.onRotation(secretName, oldValue, newValue);
+      } catch (callbackError) {
+        logger.error('Secret rotation callback failed', { secretName, error: callbackError });
+      }
+    }
+
+    return newValue;
   } catch (error) {
     throw new Error(`Failed to retrieve secret ${secretName}: ${error}`);
   }
@@ -73,7 +119,7 @@ export async function getSecret(
     if (!config.awsRegion) {
       throw new Error('awsRegion is required for AWS Secrets Manager');
     }
-    return getAwsSecret(secretName, config.awsRegion);
+    return getAwsSecret(secretName, config.awsRegion, config);
   }
   return getEnvSecret(secretName);
 }

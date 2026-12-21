@@ -42,6 +42,46 @@ describe('parsePaginationParams', () => {
     const { offset } = parsePaginationParams('5', '100');
     expect(offset).toBe(400); // (5 - 1) * 100
   });
+
+  // Boundary tests for issue #1990
+  it('handles zero limit by clamping to 1', () => {
+    const result = parsePaginationParams('1', '0');
+    expect(result.limit).toBe(1);
+    expect(result.offset).toBe(0);
+  });
+
+  it('handles negative limit by clamping to 1', () => {
+    const result = parsePaginationParams('1', '-100');
+    expect(result.limit).toBe(1);
+    expect(result.offset).toBe(0);
+  });
+
+  it('handles huge limit by clamping to max', () => {
+    const result = parsePaginationParams('1', '999999');
+    expect(result.limit).toBe(500);
+  });
+
+  it('handles non-numeric limit by using default', () => {
+    const result = parsePaginationParams('1', 'abc');
+    expect(result.limit).toBe(50);
+  });
+
+  it('handles non-numeric page by using default', () => {
+    const result = parsePaginationParams('xyz', '10');
+    expect(result.page).toBe(1);
+  });
+
+  it('handles float values by parsing as integer', () => {
+    const result = parsePaginationParams('2.5', '10.7');
+    expect(result.page).toBe(2);
+    expect(result.limit).toBe(10);
+  });
+
+  it('handles extremely large page number', () => {
+    const result = parsePaginationParams('9999999', '10');
+    expect(result.page).toBe(9999999);
+    expect(result.offset).toBe(99999980);
+  });
 });
 
 // ─── createPaginatedResult ────────────────────────────────────────────────────

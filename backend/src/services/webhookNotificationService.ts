@@ -2,6 +2,8 @@ import { pool } from '../config/database.js';
 import CryptoJS from 'crypto-js';
 import axios, { AxiosError } from 'axios';
 import logger from '../utils/logger.js';
+import { config } from '../config/env.js';
+import { NotificationService } from './notificationService.js';
 
 export type WebhookEventType =
   | 'payroll.completed'
@@ -100,6 +102,15 @@ const TIMEOUT_MS = 10000;
 
 // Fixed backoff schedule: 1s, 5s, 30s, 5m, 30m, 2h (#1033)
 const BACKOFF_SCHEDULE_MS = [1_000, 5_000, 30_000, 300_000, 1_800_000, 7_200_000];
+
+// Configurable threshold for auto-disabling webhook endpoints after consecutive failures
+const getConsecutiveFailureThreshold = (): number => {
+  const threshold = parseInt(
+    process.env.WEBHOOK_CONSECUTIVE_FAILURE_THRESHOLD || '5',
+    10
+  );
+  return threshold > 0 ? threshold : 5;
+};
 
 function calculateBackoffDelay(attemptNumber: number): number {
   const idx = Math.min(attemptNumber - 1, BACKOFF_SCHEDULE_MS.length - 1);
@@ -301,6 +312,86 @@ export class WebhookNotificationService {
     }
 
     return result.rows[0] || null;
+  }
+
+  static async incrementConsecutiveFailures(subscriptionId: number): Promise<number> {
+    const result = await pool.query(
+      `UPDATE webhook_subscriptions 
+       SET consecutive_failures = consecutive_failures + 1 
+       WHERE id = $1 
+       RETURNING consecutive_failures`,
+      [subscriptionId]
+    );
+    return result.rows[0]?.consecutive_failures || 0;
+  }
+
+  static async resetConsecutiveFailures(subscriptionId: number): Promise<void> {
+    await pool.query(
+      `UPDATE webhook_subscriptions 
+       SET consecutive_failures = 0, disabled_at = NULL, is_active = true 
+       WHERE id = $1`,
+      [subscriptionId]
+    );
+    logger.info('Webhook subscription consecutive failures reset', { subscriptionId });
+  }
+
+  static async disableSubscription(subscriptionId: number, organizationId: number): Promise<boolean> {
+    // Only disable a currently-active subscription so the owner is notified exactly once.
+    const result = await pool.query(
+      `UPDATE webhook_subscriptions 
+       SET is_active = false, disabled_at = CURRENT_TIMESTAMP 
+       WHERE id = $1 AND organization_id = $2 AND is_active = true 
+       RETURNING *`,
+      [subscriptionId, organizationId]
+    );
+
+    if (result.rows.length === 0) {
+      // Already disabled: the owner was already notified once on the first disable.
+      return false;
+    }
+
+    await WebhookNotificationService.notifySubscriptionOwnerDisabled(organizationId, subscriptionId);
+
+    logger.warn('Webhook subscription auto-disabled after consecutive failures', {
+      subscriptionId,
+      organizationId,
+      threshold: getConsecutiveFailureThreshold(),
+    });
+    return true;
+  }
+
+  static async notifySubscriptionOwnerDisabled(
+    organizationId: number,
+    subscriptionId: number
+  ): Promise<void> {
+    try {
+      const ownerResult = await pool.query(
+        `SELECT id, email FROM employees 
+         WHERE organization_id = $1 AND status = 'active' 
+         ORDER BY created_at ASC 
+         LIMIT 1`,
+        [organizationId]
+      );
+
+      if (ownerResult.rows.length === 0) {
+        return;
+      }
+
+      const owner = ownerResult.rows[0];
+      await new NotificationService().sendWorkflowNotification({
+        organizationId,
+        employeeId: owner.id,
+        eventKey: 'webhook.subscription_auto_disabled',
+        title: 'Webhook endpoint auto-disabled',
+        message: `A webhook endpoint for your organization has been auto-disabled due to repeated delivery failures.`,
+      });
+    } catch (error) {
+      logger.error('Failed to notify webhook subscription owner', {
+        organizationId,
+        subscriptionId,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
   }
 
   static async deleteSubscription(id: number, organizationId: number): Promise<boolean> {
@@ -544,6 +635,9 @@ export class WebhookNotificationService {
         status: 'success',
       });
 
+      // Reset consecutive failures on successful delivery
+      await this.resetConsecutiveFailures(subscription.id);
+
       logger.info('Webhook delivered successfully', {
         subscriptionId: subscription.id,
         url: subscription.url,
@@ -553,6 +647,9 @@ export class WebhookNotificationService {
       const axiosError = error as AxiosError;
       const errorMessage = axiosError.message || 'Unknown error';
       const statusCode = axiosError.response?.status;
+
+      // Increment consecutive failures counter
+      const consecutiveFailures = await this.incrementConsecutiveFailures(subscription.id);
 
       if (attemptNumber < MAX_RETRIES) {
         const delayMs = calculateBackoffDelay(attemptNumber);
@@ -569,6 +666,7 @@ export class WebhookNotificationService {
         logger.warn('Webhook delivery failed, scheduling retry', {
           subscriptionId: subscription.id,
           attemptNumber,
+          consecutiveFailures,
           nextRetryAt,
           retrySchedule: BACKOFF_SCHEDULE_MS,
           error: errorMessage,
@@ -596,8 +694,14 @@ export class WebhookNotificationService {
           subscriptionId: subscription.id,
           deliveryLogId,
           attemptNumber,
+          consecutiveFailures,
           error: errorMessage,
         });
+
+        // Auto-disable subscription if consecutive failures exceed threshold
+        if (consecutiveFailures >= getConsecutiveFailureThreshold()) {
+          await this.disableSubscription(subscription.id, subscription.organizationId);
+        }
       }
     }
   }

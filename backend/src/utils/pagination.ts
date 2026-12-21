@@ -23,8 +23,25 @@ export interface PaginatedResult<T> {
 }
 
 /**
+ * Default and maximum page size configuration.
+ * Can be overridden via environment variable PAGINATION_MAX_PAGE_SIZE.
+ */
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = parseInt(process.env.PAGINATION_MAX_PAGE_SIZE || '500', 10);
+
+/**
+ * Validates that the max page size is a positive integer.
+ */
+function getMaxPageSize(): number {
+  if (isNaN(MAX_PAGE_SIZE) || MAX_PAGE_SIZE < 1) {
+    return 500; // Fallback to safe default
+  }
+  return MAX_PAGE_SIZE;
+}
+
+/**
  * Parses query parameters into safe pagination values.
- * Defaults: page=1, limit=50. Constraints: page>=1, 1<=limit<=500.
+ * Defaults: page=1, limit=50. Constraints: page>=1, 1<=limit<=MAX_PAGE_SIZE.
  *
  * @param page - Page number from query (string or number)
  * @param limit - Items per page from query (string or number)
@@ -34,8 +51,9 @@ export function parsePaginationParams(
   page?: string | number,
   limit?: string | number
 ): PaginationParams {
+  const maxPageSize = getMaxPageSize();
   const pageNum = Math.max(1, parseInt(String(page) || '1', 10));
-  const limitNum = Math.min(Math.max(1, parseInt(String(limit) || '50', 10)), 500);
+  const limitNum = Math.min(Math.max(1, parseInt(String(limit) || String(DEFAULT_PAGE_SIZE), 10)), maxPageSize);
   const offset = (pageNum - 1) * limitNum;
 
   return {
