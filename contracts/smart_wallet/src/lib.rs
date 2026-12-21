@@ -2,7 +2,7 @@
 #![no_std]
 
 use soroban_sdk::{
-    BytesN, Env, String, Vec,
+    Address, BytesN, Env, String, Vec,
     auth::{Context, CustomAccountInterface},
     contract, contracterror, contractevent, contractimpl, contracttype,
     crypto::Hash,
@@ -21,6 +21,30 @@ pub enum WalletError {
     NotEnoughSignatures = 7,
     /// Caller attempted to migrate to a version ≤ the current stored version.
     StateVersionDowngrade = 8,
+    /// `mark_upgrade` was called with the version that is already recorded.
+    UpgradeVersionUnchanged = 9,
+}
+
+/// One entry in the on-chain upgrade audit trail written by `mark_upgrade`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeRecord {
+    /// The wallet's own address. The wallet has no single admin; upgrades are
+    /// authorized by the signer threshold (see `mark_upgrade`).
+    pub admin: Address,
+    pub previous_version: String,
+    pub new_version: String,
+    pub ledger_sequence: u32,
+    pub timestamp: u64,
+}
+
+/// Emitted by `mark_upgrade` after a version change is recorded.
+#[contractevent]
+pub struct ContractUpgradedEvent {
+    pub admin: Address,
+    pub previous_version: String,
+    pub new_version: String,
+    pub ledger_sequence: u32,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -101,6 +125,10 @@ pub enum DataKey {
     Threshold,
     StateVersion,
     SessionKey(BytesN<32>),
+    /// Version recorded by the most recent `mark_upgrade` call.
+    ContractVersion,
+    /// Append-only list of `UpgradeRecord`s written by `mark_upgrade`.
+    UpgradeHistory,
 }
 
 #[contract]
@@ -112,6 +140,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Bump this constant (and add migration logic to `migrate`) with any
 /// breaking layout change.  See Issue #1755.
 const STATE_VERSION: u32 = 1;
+
+/// TTL policy for upgrade-history entries (persistent storage).
+const PERSISTENT_TTL_THRESHOLD: u32 = 20_000;
+const PERSISTENT_TTL_EXTEND_TO: u32 = 120_000;
 
 #[contractimpl]
 impl SmartWalletContract {
@@ -501,6 +533,85 @@ impl SmartWalletContract {
         env.storage()
             .instance()
             .set(&DataKey::StateVersion, &to_version);
+        Ok(())
+    }
+
+    /// Returns the version recorded by the latest `mark_upgrade`, or the compiled
+    /// `VERSION` when no upgrade has been recorded yet.
+    pub fn deployed_version(env: Env) -> String {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ContractVersion)
+            .unwrap_or_else(|| String::from_str(&env, VERSION))
+    }
+
+    /// Returns every upgrade recorded by `mark_upgrade`, oldest first.
+    pub fn upgrade_history(env: Env) -> Vec<UpgradeRecord> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::UpgradeHistory)
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Records a WASM upgrade in the on-chain audit trail and emits `ContractUpgradedEvent`.
+    ///
+    /// This only records the version change; it does not replace the contract WASM.
+    ///
+    /// # Authorization model
+    /// `smart_wallet` has no single admin, so there is no admin address to check.
+    /// `mark_upgrade` calls `env.current_contract_address().require_auth()`, the same
+    /// rule used by `migrate`, `set_threshold`, `add_signer`, `remove_signer` and the
+    /// session-key functions. The host satisfies that requirement only through
+    /// `__check_auth`, which accepts it only when at least `threshold` distinct
+    /// registered signers have signed the payload. An upgrade record therefore always
+    /// reflects a quorum of the current signer set: with a threshold above 1, no single
+    /// signer can record an upgrade alone. The emitted `admin` field is the wallet's own address.
+    ///
+    /// # Errors
+    /// - Missing signer quorum: the host rejects the call (no record is written).
+    /// - `WalletError::UpgradeVersionUnchanged` if `new_version` equals the deployed version.
+    pub fn mark_upgrade(env: Env, new_version: String) -> Result<(), WalletError> {
+        env.current_contract_address().require_auth();
+
+        let previous_version = Self::deployed_version(env.clone());
+        if previous_version == new_version {
+            return Err(WalletError::UpgradeVersionUnchanged);
+        }
+
+        let wallet = env.current_contract_address();
+        let mut history = Self::upgrade_history(env.clone());
+        history.push_back(UpgradeRecord {
+            admin: wallet.clone(),
+            previous_version: previous_version.clone(),
+            new_version: new_version.clone(),
+            ledger_sequence: env.ledger().sequence(),
+            timestamp: env.ledger().timestamp(),
+        });
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::ContractVersion, &new_version);
+        env.storage().persistent().extend_ttl(
+            &DataKey::ContractVersion,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+        env.storage()
+            .persistent()
+            .set(&DataKey::UpgradeHistory, &history);
+        env.storage().persistent().extend_ttl(
+            &DataKey::UpgradeHistory,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+
+        ContractUpgradedEvent {
+            admin: wallet,
+            previous_version,
+            new_version,
+            ledger_sequence: env.ledger().sequence(),
+        }
+        .publish(&env);
         Ok(())
     }
 
