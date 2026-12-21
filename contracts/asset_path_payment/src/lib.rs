@@ -28,6 +28,9 @@ pub enum PathPaymentError {
     SelfPayment = 15,
     LedgerReplayDetected = 16,
     UpgradeVersionUnchanged = 17,
+    /// `expire_path_payment` was called before the payment's timeout ledger passed,
+    /// or for a payment that has no recorded expiry.
+    PaymentNotExpired = 18,
 }
 
 /// Storage keys
@@ -42,6 +45,8 @@ pub enum DataKey {
     LastPaymentLedger(Address),
     ContractVersion,
     UpgradeHistory,
+    /// Ledger sequence after which the payment with this id may be expired.
+    PaymentExpiry(u64),
 }
 
 /// Path hop representing intermediate asset in path payment
@@ -91,6 +96,17 @@ pub struct PathPaymentCompleted {
     pub payment_id: u64,
     pub actual_source_amount: i128,
     pub actual_dest_amount: i128,
+}
+
+/// Event emitted when a stale pending path payment is expired by the admin.
+/// The escrowed `source_amount` stays in the contract until the admin withdraws it.
+#[contractevent]
+pub struct PathPaymentExpired {
+    #[topic]
+    pub payment_id: u64,
+    pub from: Address,
+    pub source_asset: Address,
+    pub source_amount: i128,
 }
 
 /// Event emitted when a path payment fails
@@ -147,6 +163,8 @@ const PERSISTENT_TTL_THRESHOLD: u32 = 20_000;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 120_000;
 const PAYMENT_TTL_THRESHOLD: u32 = 100_000;
 const PAYMENT_TTL_EXTEND_TO: u32 = 1_500_000;
+/// Ledgers after initiation before a still-pending payment may be expired (~1 day at 5 s/ledger).
+pub const PATH_PAYMENT_TIMEOUT_LEDGERS: u32 = 17_280;
 const STATE_VERSION: u32 = 1;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ERR_ASSET_PATH_PAYMENT_LEDGER_REPLAY_DETECTED: &str = "ERR_ASSET_PATH_PAYMENT_LEDGER_REPLAY_DETECTED: sender already initiated a payment in this ledger";
@@ -401,6 +419,21 @@ impl AssetPathPaymentContract {
             PAYMENT_TTL_EXTEND_TO,
         );
 
+        // Record when this payment becomes expirable. Stored under its own key so
+        // the `PathPaymentRecord` layout stays unchanged for existing payments.
+        let expiry_key = DataKey::PaymentExpiry(count);
+        env.storage().persistent().set(
+            &expiry_key,
+            &env.ledger()
+                .sequence()
+                .saturating_add(PATH_PAYMENT_TIMEOUT_LEDGERS),
+        );
+        env.storage().persistent().extend_ttl(
+            &expiry_key,
+            PAYMENT_TTL_THRESHOLD,
+            PAYMENT_TTL_EXTEND_TO,
+        );
+
         PathPaymentInitiated {
             payment_id: count,
             from,
@@ -537,6 +570,62 @@ impl AssetPathPaymentContract {
             error_code,
             error_message,
             partial_failure,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Expires a pending path payment that was never completed or failed (admin only).
+    ///
+    /// # Rules
+    /// - Only `pending` payments can expire. Expiry is one-way: the status becomes
+    ///   `expired`, so a second call returns `PaymentNotPending`, and the payment can no
+    ///   longer be completed or failed.
+    /// - Expiry is allowed only once the ledger sequence is strictly greater than the
+    ///   payment's expiry ledger (`initiation ledger + PATH_PAYMENT_TIMEOUT_LEDGERS`).
+    ///   Earlier calls return `PaymentNotExpired`. Payments with no recorded expiry
+    ///   (initiated before this entrypoint existed) also return `PaymentNotExpired`.
+    /// - No funds move here. The escrowed `source_amount` stays in the contract, and the
+    ///   admin recovers it with `withdraw` after expiry.
+    pub fn expire_path_payment(env: Env, payment_id: u64) -> Result<(), PathPaymentError> {
+        Self::require_not_paused(&env)?;
+        Self::require_admin(&env);
+
+        let key = DataKey::Payment(payment_id);
+        let mut record: PathPaymentRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(PathPaymentError::PaymentNotFound)?;
+
+        if record.status != symbol_short!("pending") {
+            return Err(PathPaymentError::PaymentNotPending);
+        }
+
+        let expires_after_ledger: u32 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PaymentExpiry(payment_id))
+            .ok_or(PathPaymentError::PaymentNotExpired)?;
+        if env.ledger().sequence() <= expires_after_ledger {
+            return Err(PathPaymentError::PaymentNotExpired);
+        }
+
+        record.status = symbol_short!("expired");
+        record.error_message = Some(String::from_str(&env, "Payment expired before completion"));
+        env.storage().persistent().set(&key, &record);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PAYMENT_TTL_THRESHOLD,
+            PAYMENT_TTL_EXTEND_TO,
+        );
+
+        PathPaymentExpired {
+            payment_id,
+            from: record.from,
+            source_asset: record.source_asset,
+            source_amount: record.source_amount,
         }
         .publish(&env);
 
@@ -732,3 +821,6 @@ mod test;
 
 #[cfg(test)]
 mod test_upgrade;
+
+#[cfg(test)]
+mod test_expiry;
