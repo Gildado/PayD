@@ -28,7 +28,7 @@ export const documentationCategories: DocCategory[] = [
         answer: `To create a PayD account:
 
 1. Click the "Connect Wallet" button in the top right corner
-2. Select your preferred Stellar wallet (Freighter, xBull, or Lobstr)
+2. Select your preferred Stellar wallet (Varial (formerly Freighter), xBull, or Lobstr)
 3. Approve the connection request in your wallet
 4. Your account will be automatically created and linked to your Stellar address
 
