@@ -20,7 +20,7 @@ describe('StatCard', () => {
       </>
     );
 
-    const terms = container.querySelectorAll('dl > div > .stat-card-head > dt');
+    const terms = container.querySelectorAll('dl > div > dt.stat-card-head');
     expect(Array.from(terms).map((dt) => dt.textContent)).toEqual([
       'Total Payroll',
       'Success Rate',
