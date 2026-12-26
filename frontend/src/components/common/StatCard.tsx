@@ -70,14 +70,14 @@ export const StatCard: React.FC<StatCardProps> = ({
       data-tone={tone}
       data-emphasis={emphasizeValue ? 'true' : undefined}
     >
-      <div className="stat-card-head">
-        <dt className="stat-card-label">{label}</dt>
+      <dt className="stat-card-head">
+        <span className="stat-card-label">{label}</span>
         {icon ? (
           <span className="stat-card-icon" aria-hidden="true">
             {icon}
           </span>
         ) : null}
-      </div>
+      </dt>
       <dd className="stat-card-value">{value}</dd>
       {hasFoot ? (
         <dd className="stat-card-foot">

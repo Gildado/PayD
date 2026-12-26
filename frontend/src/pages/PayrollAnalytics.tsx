@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Card } from '@stellar/design-system';
@@ -21,6 +21,7 @@ import { SkeletonBone, SkeletonRegion, StatCardsSkeleton } from '../components/D
 import { StatCard, StatCardGrid, type StatCardTrend } from '../components/common/StatCard';
 import { AnomalyDashboardWidget } from '../components/payroll/AnomalyDashboardWidget';
 import { useReducedMotion } from '../hooks/useReducedMotion';
+import { ChartDataTable } from '../components/charts/ChartDataTable';
 import { useDeferredMount } from '../components/charts/useDeferredMount';
 
 /**
@@ -102,7 +103,6 @@ interface ForecastReport {
   recommendations: string[];
 }
 
-type RechartsValue = number | string | readonly (number | string)[] | undefined;
 type TrendChartType = 'line' | 'area';
 
 // ── Date preset helpers ────────────────────────────────────────────────────────
@@ -133,10 +133,9 @@ function presetDates(months: number): { start: string; end: string } {
 
 /** Month-over-month change in payroll cost, from the last two trend points. */
 function getPayrollTrend(trends: PayrollTrend[]): StatCardTrend | null {
-  if (trends.length < 2) return null;
-  const previous = trends[trends.length - 2].total;
-  const latest = trends[trends.length - 1].total;
-  if (previous <= 0) return null;
+  const previous = trends[trends.length - 2]?.total;
+  const latest = trends[trends.length - 1]?.total;
+  if (previous === undefined || latest === undefined || previous <= 0) return null;
   const change = ((latest - previous) / previous) * 100;
   const rounded = Math.round(change * 10) / 10;
   return {
@@ -348,7 +347,7 @@ export default function PayrollAnalytics() {
           <button
             onClick={() => setShowForecastModal(true)}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-sm transition-all"
-            aria-label="Generate Payroll Cost Forecast Report"
+            aria-label="Cost Forecast Agent — generate payroll report"
           >
             <Sparkles className="w-4 h-4" />
             Cost Forecast Agent
@@ -381,7 +380,7 @@ export default function PayrollAnalytics() {
               onChange={handleStartDateChange}
               className="px-3 py-1.5 text-xs rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
             />
-            <span className="text-gray-400">to</span>
+            <span className="text-gray-600 dark:text-gray-400">to</span>
             <input
               type="date"
               aria-label="Select end date for analytics"
@@ -393,7 +392,7 @@ export default function PayrollAnalytics() {
 
           {/* Refresh */}
           <button
-            onClick={() => refetch()}
+            onClick={() => void refetch()}
             disabled={isFetching}
             aria-label="Refresh analytics"
             className="p-2 rounded-lg border border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300"
@@ -404,6 +403,7 @@ export default function PayrollAnalytics() {
           {/* Export Full Dashboard CSV */}
           <button
             onClick={() => exportDashboardCsv(activeData)}
+            aria-label="Export full dashboard as CSV"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 hover:bg-gray-800 dark:hover:bg-white"
           >
             <Download className="w-3.5 h-3.5" />
@@ -483,14 +483,14 @@ export default function PayrollAnalytics() {
                   </button>
                 </div>
                 <button
-                  onClick={() => exportAsPng(trendCardRef.current!, 'payroll-trend.png')}
+                  onClick={() => exportAsPng(trendCardRef.current, 'payroll-trend.png')}
                   title="Export as PNG"
                   className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900 dark:hover:text-white"
                 >
                   <FileImage className="w-3.5 h-3.5" />
                 </button>
                 <button
-                  onClick={() => exportAsSvg(trendCardRef.current!, 'payroll-trend.svg')}
+                  onClick={() => exportAsSvg(trendCardRef.current, 'payroll-trend.svg')}
                   title="Export as SVG"
                   className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900 dark:hover:text-white"
                 >
@@ -498,7 +498,7 @@ export default function PayrollAnalytics() {
                 </button>
               </div>
             </div>
-            <div className="h-72 w-full">
+            <div className="h-72 w-full" role="group" aria-label="Payroll Cost Trend chart">
               <Suspense fallback={<ChartSkeleton />}>
                 <PayrollTrendChart
                   data={activeData.trends}
@@ -507,6 +507,12 @@ export default function PayrollAnalytics() {
                 />
               </Suspense>
             </div>
+            <ChartDataTable
+              label="Payroll Cost Trend"
+              columns={['Month', 'Total cost ($)']}
+              rows={activeData.trends}
+              cells={(row) => [row.month, row.total]}
+            />
           </div>
         </Card>
 
@@ -522,14 +528,14 @@ export default function PayrollAnalytics() {
               </div>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => exportAsPng(currencyChart.ref.current!, 'currency-breakdown.png')}
+                  onClick={() => exportAsPng(currencyChart.ref.current, 'currency-breakdown.png')}
                   title="Export as PNG"
                   className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900 dark:hover:text-white"
                 >
                   <FileImage className="w-3.5 h-3.5" />
                 </button>
                 <button
-                  onClick={() => exportAsSvg(currencyChart.ref.current!, 'currency-breakdown.svg')}
+                  onClick={() => exportAsSvg(currencyChart.ref.current, 'currency-breakdown.svg')}
                   title="Export as SVG"
                   className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900 dark:hover:text-white"
                 >
@@ -537,7 +543,7 @@ export default function PayrollAnalytics() {
                 </button>
               </div>
             </div>
-            <div className="h-72 w-full">
+            <div className="h-72 w-full" role="group" aria-label="Currency Breakdown chart">
               {currencyChart.visible ? (
                 <Suspense fallback={<ChartSkeleton />}>
                   <CurrencyPieChart
@@ -549,6 +555,12 @@ export default function PayrollAnalytics() {
                 <ChartSkeleton />
               )}
             </div>
+            <ChartDataTable
+              label="Currency Breakdown"
+              columns={['Currency', 'Share (%)']}
+              rows={activeData.currencyBreakdown}
+              cells={(row) => [row.currency, row.value]}
+            />
           </div>
         </Card>
 
@@ -564,14 +576,14 @@ export default function PayrollAnalytics() {
               </div>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => exportAsPng(paymentChart.ref.current!, 'payment-metrics.png')}
+                  onClick={() => exportAsPng(paymentChart.ref.current, 'payment-metrics.png')}
                   title="Export as PNG"
                   className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900 dark:hover:text-white"
                 >
                   <FileImage className="w-3.5 h-3.5" />
                 </button>
                 <button
-                  onClick={() => exportAsSvg(paymentChart.ref.current!, 'payment-metrics.svg')}
+                  onClick={() => exportAsSvg(paymentChart.ref.current, 'payment-metrics.svg')}
                   title="Export as SVG"
                   className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900 dark:hover:text-white"
                 >
@@ -579,7 +591,7 @@ export default function PayrollAnalytics() {
                 </button>
               </div>
             </div>
-            <div className="h-72 w-full">
+            <div className="h-72 w-full" role="group" aria-label="Transaction Status Metrics chart">
               {paymentChart.visible ? (
                 <Suspense fallback={<ChartSkeleton />}>
                   <PaymentMetricsChart
@@ -591,6 +603,12 @@ export default function PayrollAnalytics() {
                 <ChartSkeleton />
               )}
             </div>
+            <ChartDataTable
+              label="Transaction Status Metrics"
+              columns={['Month', 'Successful', 'Failed', 'Pending']}
+              rows={activeData.paymentMetrics}
+              cells={(row) => [row.month, row.success, row.failure, row.pending]}
+            />
           </div>
         </Card>
 
@@ -606,14 +624,14 @@ export default function PayrollAnalytics() {
               </div>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => exportAsPng(deptChart.ref.current!, 'department-breakdown.png')}
+                  onClick={() => exportAsPng(deptChart.ref.current, 'department-breakdown.png')}
                   title="Export as PNG"
                   className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900 dark:hover:text-white"
                 >
                   <FileImage className="w-3.5 h-3.5" />
                 </button>
                 <button
-                  onClick={() => exportAsSvg(deptChart.ref.current!, 'department-breakdown.svg')}
+                  onClick={() => exportAsSvg(deptChart.ref.current, 'department-breakdown.svg')}
                   title="Export as SVG"
                   className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-500 hover:text-gray-900 dark:hover:text-white"
                 >
@@ -621,7 +639,11 @@ export default function PayrollAnalytics() {
                 </button>
               </div>
             </div>
-            <div className="h-72 w-full">
+            <div
+              className="h-72 w-full"
+              role="group"
+              aria-label="Department Cost Distribution chart"
+            >
               {deptChart.visible ? (
                 <Suspense fallback={<ChartSkeleton />}>
                   <DepartmentChart
@@ -633,6 +655,12 @@ export default function PayrollAnalytics() {
                 <ChartSkeleton />
               )}
             </div>
+            <ChartDataTable
+              label="Department Cost Distribution"
+              columns={['Department', 'Total cost ($)']}
+              rows={activeData.departmentBreakdown}
+              cells={(row) => [row.department, row.total]}
+            />
           </div>
         </Card>
       </div>
